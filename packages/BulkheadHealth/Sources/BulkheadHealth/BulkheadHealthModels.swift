@@ -4,6 +4,62 @@
 
 import Foundation
 import BulkheadCore
+#if canImport(HealthKit)
+import HealthKit
+#endif
+
+// MARK: - Canonical JSON Codec
+
+public enum BulkheadHealthCodec: Sendable {
+    public static func makeEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return encoder
+    }
+
+    public static func makeDecoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }
+
+    public static func dayString(from date: Date, timeZone: TimeZone = .current) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let comps = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", comps.year ?? 1970, comps.month ?? 1, comps.day ?? 1)
+    }
+
+    public static func date(fromDayString day: String, timeZone: TimeZone = .current) -> Date? {
+        let parts = day.split(separator: "-")
+        guard parts.count == 3,
+              let year = Int(parts[0]),
+              let month = Int(parts[1]),
+              let dayNum = Int(parts[2]) else {
+            return nil
+        }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        return calendar.date(from: DateComponents(year: year, month: month, day: dayNum))
+    }
+}
+
+// MARK: - Workout Delta Records
+
+public struct WorkoutEventRecord: Codable, Equatable, Sendable {
+    public let kind: String
+    public let start: Date
+    public let end: Date
+    public let metadataSummary: String?
+
+    public init(kind: String, start: Date, end: Date, metadataSummary: String? = nil) {
+        self.kind = kind
+        self.start = start
+        self.end = end
+        self.metadataSummary = metadataSummary
+    }
+}
 
 public struct WorkoutSegmentRecord: Codable, Equatable, Sendable {
     public let activityType: String
@@ -13,6 +69,8 @@ public struct WorkoutSegmentRecord: Codable, Equatable, Sendable {
     public let distanceMeters: Double?
     public let activeEnergyKcal: Double?
     public let averageHeartRateBPM: Double?
+    public let runningSpeedMetersPerSecond: Double?
+    public let runningPowerWatts: Double?
 
     public init(
         activityType: String,
@@ -21,7 +79,9 @@ public struct WorkoutSegmentRecord: Codable, Equatable, Sendable {
         durationSeconds: Double,
         distanceMeters: Double? = nil,
         activeEnergyKcal: Double? = nil,
-        averageHeartRateBPM: Double? = nil
+        averageHeartRateBPM: Double? = nil,
+        runningSpeedMetersPerSecond: Double? = nil,
+        runningPowerWatts: Double? = nil
     ) {
         self.activityType = activityType
         self.start = start
@@ -30,15 +90,27 @@ public struct WorkoutSegmentRecord: Codable, Equatable, Sendable {
         self.distanceMeters = distanceMeters
         self.activeEnergyKcal = activeEnergyKcal
         self.averageHeartRateBPM = averageHeartRateBPM
+        self.runningSpeedMetersPerSecond = runningSpeedMetersPerSecond
+        self.runningPowerWatts = runningPowerWatts
+    }
+
+    public var paceSecondsPerKilometer: Double? {
+        guard let distanceMeters, distanceMeters > 0, durationSeconds > 0 else { return nil }
+        return durationSeconds / (distanceMeters / 1000.0)
     }
 }
 
-public struct WorkoutDeltaRecord: Codable, Equatable, Sendable {
+public struct WorkoutDeltaRecord: Codable, Equatable, Identifiable, Sendable {
+    public var id: UUID { externalUUID }
+
     public let schemaVersion: Int
     public let externalUUID: UUID
     public let activityType: String
     public let brandName: String?
     public let isIndoor: Bool?
+    public let isCoached: Bool?
+    public let syncIdentifier: String?
+    public let syncVersion: Int?
     public let start: Date
     public let end: Date
     public let durationSeconds: Double
@@ -46,8 +118,14 @@ public struct WorkoutDeltaRecord: Codable, Equatable, Sendable {
     public let activeEnergyKcal: Double?
     public let averageHeartRateBPM: Double?
     public let effortScore: Double?
+    public let runningPowerAvgWatts: Double?
+    public let runningSpeedAvgMetersPerSecond: Double?
+    public let runningStrideLengthMeters: Double?
+    public let runningGroundContactTimeMs: Double?
+    public let runningVerticalOscillationCm: Double?
     public let sourceName: String?
     public let segments: [WorkoutSegmentRecord]
+    public let events: [WorkoutEventRecord]
 
     public init(
         schemaVersion: Int = BulkheadContainerLayout.schemaVersion,
@@ -55,6 +133,9 @@ public struct WorkoutDeltaRecord: Codable, Equatable, Sendable {
         activityType: String,
         brandName: String? = nil,
         isIndoor: Bool? = nil,
+        isCoached: Bool? = nil,
+        syncIdentifier: String? = nil,
+        syncVersion: Int? = nil,
         start: Date,
         end: Date,
         durationSeconds: Double,
@@ -62,14 +143,23 @@ public struct WorkoutDeltaRecord: Codable, Equatable, Sendable {
         activeEnergyKcal: Double? = nil,
         averageHeartRateBPM: Double? = nil,
         effortScore: Double? = nil,
+        runningPowerAvgWatts: Double? = nil,
+        runningSpeedAvgMetersPerSecond: Double? = nil,
+        runningStrideLengthMeters: Double? = nil,
+        runningGroundContactTimeMs: Double? = nil,
+        runningVerticalOscillationCm: Double? = nil,
         sourceName: String? = nil,
-        segments: [WorkoutSegmentRecord] = []
+        segments: [WorkoutSegmentRecord] = [],
+        events: [WorkoutEventRecord] = []
     ) {
         self.schemaVersion = schemaVersion
         self.externalUUID = externalUUID
         self.activityType = activityType
         self.brandName = brandName
         self.isIndoor = isIndoor
+        self.isCoached = isCoached
+        self.syncIdentifier = syncIdentifier
+        self.syncVersion = syncVersion
         self.start = start
         self.end = end
         self.durationSeconds = durationSeconds
@@ -77,10 +167,289 @@ public struct WorkoutDeltaRecord: Codable, Equatable, Sendable {
         self.activeEnergyKcal = activeEnergyKcal
         self.averageHeartRateBPM = averageHeartRateBPM
         self.effortScore = effortScore
+        self.runningPowerAvgWatts = runningPowerAvgWatts
+        self.runningSpeedAvgMetersPerSecond = runningSpeedAvgMetersPerSecond
+        self.runningStrideLengthMeters = runningStrideLengthMeters
+        self.runningGroundContactTimeMs = runningGroundContactTimeMs
+        self.runningVerticalOscillationCm = runningVerticalOscillationCm
         self.sourceName = sourceName
         self.segments = segments
+        self.events = events
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? BulkheadContainerLayout.schemaVersion
+        externalUUID = try c.decode(UUID.self, forKey: .externalUUID)
+        activityType = try c.decode(String.self, forKey: .activityType)
+        brandName = try c.decodeIfPresent(String.self, forKey: .brandName)
+        isIndoor = try c.decodeIfPresent(Bool.self, forKey: .isIndoor)
+        isCoached = try c.decodeIfPresent(Bool.self, forKey: .isCoached)
+        syncIdentifier = try c.decodeIfPresent(String.self, forKey: .syncIdentifier)
+        syncVersion = try c.decodeIfPresent(Int.self, forKey: .syncVersion)
+        start = try c.decode(Date.self, forKey: .start)
+        end = try c.decode(Date.self, forKey: .end)
+        durationSeconds = try c.decode(Double.self, forKey: .durationSeconds)
+        distanceMeters = try c.decodeIfPresent(Double.self, forKey: .distanceMeters)
+        activeEnergyKcal = try c.decodeIfPresent(Double.self, forKey: .activeEnergyKcal)
+        averageHeartRateBPM = try c.decodeIfPresent(Double.self, forKey: .averageHeartRateBPM)
+        effortScore = try c.decodeIfPresent(Double.self, forKey: .effortScore)
+        runningPowerAvgWatts = try c.decodeIfPresent(Double.self, forKey: .runningPowerAvgWatts)
+        runningSpeedAvgMetersPerSecond = try c.decodeIfPresent(Double.self, forKey: .runningSpeedAvgMetersPerSecond)
+        runningStrideLengthMeters = try c.decodeIfPresent(Double.self, forKey: .runningStrideLengthMeters)
+        runningGroundContactTimeMs = try c.decodeIfPresent(Double.self, forKey: .runningGroundContactTimeMs)
+        runningVerticalOscillationCm = try c.decodeIfPresent(Double.self, forKey: .runningVerticalOscillationCm)
+        sourceName = try c.decodeIfPresent(String.self, forKey: .sourceName)
+        segments = try c.decodeIfPresent([WorkoutSegmentRecord].self, forKey: .segments) ?? []
+        events = try c.decodeIfPresent([WorkoutEventRecord].self, forKey: .events) ?? []
+    }
+
+    public var paceSecondsPerKilometer: Double? {
+        guard let distanceMeters, distanceMeters > 0, durationSeconds > 0 else { return nil }
+        return durationSeconds / (distanceMeters / 1000.0)
     }
 }
+
+// MARK: - Daily Health Rollups (Recovery, Activity, Tare Body Comp, Gram Nutrition)
+
+public struct SleepSummary: Codable, Equatable, Sendable {
+    public let totalHours: Double
+    public let deepHours: Double
+    public let remHours: Double
+    public let coreHours: Double
+    public let awakeHours: Double
+    public let inBedHours: Double
+
+    public init(
+        totalHours: Double,
+        deepHours: Double = 0,
+        remHours: Double = 0,
+        coreHours: Double = 0,
+        awakeHours: Double = 0,
+        inBedHours: Double = 0
+    ) {
+        self.totalHours = totalHours
+        self.deepHours = deepHours
+        self.remHours = remHours
+        self.coreHours = coreHours
+        self.awakeHours = awakeHours
+        self.inBedHours = inBedHours
+    }
+}
+
+public struct RecoverySummary: Codable, Equatable, Sendable {
+    public let hrvSDNNMs: Double?
+    public let restingHeartRateBPM: Double?
+    public let vo2Max: Double?
+    public let respiratoryRateBPM: Double?
+    public let oxygenSaturationPercent: Double?
+    public let wristTemperatureCelsius: Double?
+
+    public init(
+        hrvSDNNMs: Double? = nil,
+        restingHeartRateBPM: Double? = nil,
+        vo2Max: Double? = nil,
+        respiratoryRateBPM: Double? = nil,
+        oxygenSaturationPercent: Double? = nil,
+        wristTemperatureCelsius: Double? = nil
+    ) {
+        self.hrvSDNNMs = hrvSDNNMs
+        self.restingHeartRateBPM = restingHeartRateBPM
+        self.vo2Max = vo2Max
+        self.respiratoryRateBPM = respiratoryRateBPM
+        self.oxygenSaturationPercent = oxygenSaturationPercent
+        self.wristTemperatureCelsius = wristTemperatureCelsius
+    }
+
+    public var isEmpty: Bool {
+        hrvSDNNMs == nil &&
+            restingHeartRateBPM == nil &&
+            vo2Max == nil &&
+            respiratoryRateBPM == nil &&
+            oxygenSaturationPercent == nil &&
+            wristTemperatureCelsius == nil
+    }
+}
+
+public struct DailyActivitySummary: Codable, Equatable, Sendable {
+    public let steps: Double?
+    public let activeEnergyKcal: Double?
+    public let basalEnergyKcal: Double?
+    public let exerciseMinutes: Double?
+    public let distanceMeters: Double?
+    public let standHours: Double?
+
+    public init(
+        steps: Double? = nil,
+        activeEnergyKcal: Double? = nil,
+        basalEnergyKcal: Double? = nil,
+        exerciseMinutes: Double? = nil,
+        distanceMeters: Double? = nil,
+        standHours: Double? = nil
+    ) {
+        self.steps = steps
+        self.activeEnergyKcal = activeEnergyKcal
+        self.basalEnergyKcal = basalEnergyKcal
+        self.exerciseMinutes = exerciseMinutes
+        self.distanceMeters = distanceMeters
+        self.standHours = standHours
+    }
+
+    public var isEmpty: Bool {
+        steps == nil &&
+            activeEnergyKcal == nil &&
+            basalEnergyKcal == nil &&
+            exerciseMinutes == nil &&
+            distanceMeters == nil &&
+            standHours == nil
+    }
+}
+
+public struct BodyCompositionSummary: Codable, Equatable, Sendable {
+    public let weightKg: Double?
+    public let bodyFatPercent: Double?
+    public let bmi: Double?
+    public let leanBodyMassKg: Double?
+    public let measuredAt: Date?
+    public let sourceName: String?
+
+    public init(
+        weightKg: Double? = nil,
+        bodyFatPercent: Double? = nil,
+        bmi: Double? = nil,
+        leanBodyMassKg: Double? = nil,
+        measuredAt: Date? = nil,
+        sourceName: String? = nil
+    ) {
+        self.weightKg = weightKg
+        self.bodyFatPercent = bodyFatPercent
+        self.bmi = bmi
+        self.leanBodyMassKg = leanBodyMassKg
+        self.measuredAt = measuredAt
+        self.sourceName = sourceName
+    }
+
+    public var isEmpty: Bool {
+        weightKg == nil && bodyFatPercent == nil && bmi == nil && leanBodyMassKg == nil
+    }
+}
+
+public struct NutritionSummary: Codable, Equatable, Sendable {
+    public let energyKcal: Double?
+    public let proteinGrams: Double?
+    public let carbohydratesGrams: Double?
+    public let fatGrams: Double?
+    public let fiberGrams: Double?
+    public let waterMilliliters: Double?
+
+    public init(
+        energyKcal: Double? = nil,
+        proteinGrams: Double? = nil,
+        carbohydratesGrams: Double? = nil,
+        fatGrams: Double? = nil,
+        fiberGrams: Double? = nil,
+        waterMilliliters: Double? = nil
+    ) {
+        self.energyKcal = energyKcal
+        self.proteinGrams = proteinGrams
+        self.carbohydratesGrams = carbohydratesGrams
+        self.fatGrams = fatGrams
+        self.fiberGrams = fiberGrams
+        self.waterMilliliters = waterMilliliters
+    }
+
+    public var isEmpty: Bool {
+        energyKcal == nil &&
+            proteinGrams == nil &&
+            carbohydratesGrams == nil &&
+            fatGrams == nil &&
+            fiberGrams == nil &&
+            waterMilliliters == nil
+    }
+}
+
+public struct DailyHealthSummary: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { day }
+
+    public let schemaVersion: Int
+    public let day: String
+    public let updatedAt: Date
+    public let sleep: SleepSummary?
+    public let recovery: RecoverySummary?
+    public let activity: DailyActivitySummary?
+    public let bodyComposition: BodyCompositionSummary?
+    public let nutrition: NutritionSummary?
+
+    public init(
+        schemaVersion: Int = BulkheadContainerLayout.schemaVersion,
+        day: String,
+        updatedAt: Date = Date(),
+        sleep: SleepSummary? = nil,
+        recovery: RecoverySummary? = nil,
+        activity: DailyActivitySummary? = nil,
+        bodyComposition: BodyCompositionSummary? = nil,
+        nutrition: NutritionSummary? = nil
+    ) {
+        self.schemaVersion = schemaVersion
+        self.day = day
+        self.updatedAt = updatedAt
+        self.sleep = sleep
+        self.recovery = recovery
+        self.activity = activity
+        self.bodyComposition = bodyComposition
+        self.nutrition = nutrition
+    }
+}
+
+// MARK: - Sync Status Telemetry
+
+public struct SyncStatusRecord: Codable, Equatable, Sendable {
+    public let schemaVersion: Int
+    public let lastSyncStartedAt: Date?
+    public let lastSyncCompletedAt: Date?
+    public let lastSuccessAt: Date?
+    public let lastError: String?
+    public let wasDatabaseInaccessible: Bool
+    public let workoutsSyncedCount: Int
+    public let dailyDaysSyncedCount: Int
+    public let scheduledPlansCount: Int
+    public let pendingInboxPlansCount: Int
+    public let backgroundDeliveryEnabled: Bool
+    public let cloudKitSubscriptionActive: Bool
+    public let deviceName: String?
+
+    public init(
+        schemaVersion: Int = BulkheadContainerLayout.schemaVersion,
+        lastSyncStartedAt: Date? = nil,
+        lastSyncCompletedAt: Date? = nil,
+        lastSuccessAt: Date? = nil,
+        lastError: String? = nil,
+        wasDatabaseInaccessible: Bool = false,
+        workoutsSyncedCount: Int = 0,
+        dailyDaysSyncedCount: Int = 0,
+        scheduledPlansCount: Int = 0,
+        pendingInboxPlansCount: Int = 0,
+        backgroundDeliveryEnabled: Bool = false,
+        cloudKitSubscriptionActive: Bool = false,
+        deviceName: String? = nil
+    ) {
+        self.schemaVersion = schemaVersion
+        self.lastSyncStartedAt = lastSyncStartedAt
+        self.lastSyncCompletedAt = lastSyncCompletedAt
+        self.lastSuccessAt = lastSuccessAt
+        self.lastError = lastError
+        self.wasDatabaseInaccessible = wasDatabaseInaccessible
+        self.workoutsSyncedCount = workoutsSyncedCount
+        self.dailyDaysSyncedCount = dailyDaysSyncedCount
+        self.scheduledPlansCount = scheduledPlansCount
+        self.pendingInboxPlansCount = pendingInboxPlansCount
+        self.backgroundDeliveryEnabled = backgroundDeliveryEnabled
+        self.cloudKitSubscriptionActive = cloudKitSubscriptionActive
+        self.deviceName = deviceName
+    }
+}
+
+// MARK: - Planned Watch Workouts (Agent -> iCloud Inbox -> Knurl -> WorkoutKit)
 
 public struct PlannedWorkoutStep: Codable, Equatable, Sendable {
     public enum GoalKind: String, Codable, Sendable {
@@ -134,8 +503,22 @@ public struct PlannedIntervalBlock: Codable, Equatable, Sendable {
     }
 }
 
-public struct PlannedWatchWorkout: Codable, Equatable, Sendable {
+public enum WorkoutPlanKind: String, Codable, Equatable, Sendable {
+    case custom
+    case singleGoal
+    case pacer
+}
+
+public enum PlannedWorkoutStatus: String, Codable, Equatable, Sendable {
+    case pending
+    case scheduled
+    case completed
+    case cancelled
+}
+
+public struct PlannedWatchWorkout: Codable, Equatable, Identifiable, Sendable {
     public let id: UUID
+    public let kind: WorkoutPlanKind
     public let activityType: String
     public let isIndoor: Bool
     public let displayName: String
@@ -143,18 +526,34 @@ public struct PlannedWatchWorkout: Codable, Equatable, Sendable {
     public let warmup: PlannedWorkoutStep?
     public let blocks: [PlannedIntervalBlock]
     public let cooldown: PlannedWorkoutStep?
+    public let singleGoal: PlannedWorkoutStep?
+    public let pacerDistanceMeters: Double?
+    public let pacerDurationSeconds: Double?
+    public let notes: String?
+    public let status: PlannedWorkoutStatus
+    public let createdAt: Date?
+    public let updatedAt: Date?
 
     public init(
         id: UUID = UUID(),
+        kind: WorkoutPlanKind = .custom,
         activityType: String,
         isIndoor: Bool = false,
         displayName: String,
         scheduledFor: Date,
         warmup: PlannedWorkoutStep? = nil,
         blocks: [PlannedIntervalBlock] = [],
-        cooldown: PlannedWorkoutStep? = nil
+        cooldown: PlannedWorkoutStep? = nil,
+        singleGoal: PlannedWorkoutStep? = nil,
+        pacerDistanceMeters: Double? = nil,
+        pacerDurationSeconds: Double? = nil,
+        notes: String? = nil,
+        status: PlannedWorkoutStatus = .pending,
+        createdAt: Date? = nil,
+        updatedAt: Date? = nil
     ) {
         self.id = id
+        self.kind = kind
         self.activityType = activityType
         self.isIndoor = isIndoor
         self.displayName = displayName
@@ -162,5 +561,121 @@ public struct PlannedWatchWorkout: Codable, Equatable, Sendable {
         self.warmup = warmup
         self.blocks = blocks
         self.cooldown = cooldown
+        self.singleGoal = singleGoal
+        self.pacerDistanceMeters = pacerDistanceMeters
+        self.pacerDurationSeconds = pacerDurationSeconds
+        self.notes = notes
+        self.status = status
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
     }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        kind = try c.decodeIfPresent(WorkoutPlanKind.self, forKey: .kind) ?? .custom
+        activityType = try c.decode(String.self, forKey: .activityType)
+        isIndoor = try c.decodeIfPresent(Bool.self, forKey: .isIndoor) ?? false
+        displayName = try c.decode(String.self, forKey: .displayName)
+        scheduledFor = try c.decode(Date.self, forKey: .scheduledFor)
+        warmup = try c.decodeIfPresent(PlannedWorkoutStep.self, forKey: .warmup)
+        blocks = try c.decodeIfPresent([PlannedIntervalBlock].self, forKey: .blocks) ?? []
+        cooldown = try c.decodeIfPresent(PlannedWorkoutStep.self, forKey: .cooldown)
+        singleGoal = try c.decodeIfPresent(PlannedWorkoutStep.self, forKey: .singleGoal)
+        pacerDistanceMeters = try c.decodeIfPresent(Double.self, forKey: .pacerDistanceMeters)
+        pacerDurationSeconds = try c.decodeIfPresent(Double.self, forKey: .pacerDurationSeconds)
+        notes = try c.decodeIfPresent(String.self, forKey: .notes)
+        status = try c.decodeIfPresent(PlannedWorkoutStatus.self, forKey: .status) ?? .pending
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt)
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt)
+    }
+
+    public func withStatus(_ newStatus: PlannedWorkoutStatus, updatedAt: Date = Date()) -> PlannedWatchWorkout {
+        PlannedWatchWorkout(
+            id: id,
+            kind: kind,
+            activityType: activityType,
+            isIndoor: isIndoor,
+            displayName: displayName,
+            scheduledFor: scheduledFor,
+            warmup: warmup,
+            blocks: blocks,
+            cooldown: cooldown,
+            singleGoal: singleGoal,
+            pacerDistanceMeters: pacerDistanceMeters,
+            pacerDurationSeconds: pacerDurationSeconds,
+            notes: notes,
+            status: newStatus,
+            createdAt: createdAt,
+            updatedAt: updatedAt
+        )
+    }
+}
+
+// MARK: - Phase 2 Strength Logging HealthKit Metadata Seam
+
+/// Phase 2 seam for writing `.traditionalStrengthTraining` workouts to Apple Health with
+/// idempotent `HKMetadataKeySyncIdentifier`/`HKMetadataKeySyncVersion` deduplication and
+/// 1:1 link to structured set/rep/kg/RPE logs in iCloud via `HKMetadataKeyExternalUUID`.
+public struct StrengthWorkoutMetadataSeam: Codable, Equatable, Sendable {
+    public let externalUUID: UUID
+    public let syncIdentifier: String
+    public let syncVersion: Int
+    public let brandName: String?
+    public let isIndoor: Bool
+    public let isCoached: Bool
+    public let effortScore: Double?
+
+    public init(
+        externalUUID: UUID = UUID(),
+        syncIdentifier: String? = nil,
+        syncVersion: Int = 1,
+        brandName: String? = nil,
+        isIndoor: Bool = true,
+        isCoached: Bool = false,
+        effortScore: Double? = nil
+    ) {
+        self.externalUUID = externalUUID
+        self.syncIdentifier = syncIdentifier ?? "knurl.strength.\(externalUUID.uuidString.lowercased())"
+        self.syncVersion = max(1, syncVersion)
+        self.brandName = brandName
+        self.isIndoor = isIndoor
+        self.isCoached = isCoached
+        self.effortScore = effortScore
+    }
+
+    #if canImport(HealthKit)
+    public func healthKitMetadataDictionary() -> [String: Any] {
+        var meta: [String: Any] = [
+            HKMetadataKeyExternalUUID: externalUUID.uuidString,
+            HKMetadataKeySyncIdentifier: syncIdentifier,
+            HKMetadataKeySyncVersion: syncVersion,
+            HKMetadataKeyIndoorWorkout: isIndoor,
+            HKMetadataKeyCoachedWorkout: isCoached
+        ]
+        if let brandName, !brandName.isEmpty {
+            meta[HKMetadataKeyWorkoutBrandName] = brandName
+        }
+        return meta
+    }
+
+    public func effortScoreSample(start: Date, end: Date) -> HKQuantitySample? {
+        guard let effortScore, effortScore >= 1.0, effortScore <= 10.0,
+              let effortType = HKQuantityType.quantityType(forIdentifier: .workoutEffortScore) else {
+            return nil
+        }
+        let quantity = HKQuantity(unit: .appleEffortScore(), doubleValue: effortScore)
+        return HKQuantitySample(
+            type: effortType,
+            quantity: quantity,
+            start: start,
+            end: end,
+            metadata: [
+                HKMetadataKeyExternalUUID: externalUUID.uuidString,
+                HKMetadataKeySyncIdentifier: "\(syncIdentifier).effort",
+                HKMetadataKeySyncVersion: syncVersion
+            ]
+        )
+    }
+    #endif
 }

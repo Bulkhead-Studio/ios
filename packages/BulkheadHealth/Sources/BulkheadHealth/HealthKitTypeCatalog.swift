@@ -1,0 +1,286 @@
+// HealthKitTypeCatalog — Canonical HealthKit type, unit, sleep stage, and activity mappers.
+// INVARIANT: Ported and expanded from legacy Vitality DataTypes; covers recovery, workouts,
+// running dynamics, Tare body composition, Gram dietary macros, and Phase 2 effort scores.
+// WHY: Keeps HealthKit identifier/unit tables in one auditable module across Knurl and tests.
+
+import Foundation
+#if canImport(HealthKit)
+import HealthKit
+
+public enum HealthMetricKind: String, CaseIterable, Sendable {
+    // Recovery & Vitals
+    case heartRate = "heart-rate"
+    case restingHeartRate = "resting-heart-rate"
+    case hrv = "hrv"
+    case heartRateRecovery = "heart-rate-recovery"
+    case vo2max = "vo2max"
+    case respiratoryRate = "respiratory-rate"
+    case spo2 = "spo2"
+    case walkingHeartRate = "walking-heart-rate"
+    case wristTemperature = "wrist-temperature"
+
+    // Daily Activity
+    case steps = "steps"
+    case activeEnergy = "active-energy"
+    case basalEnergy = "basal-energy"
+    case exerciseTime = "exercise-time"
+    case distance = "distance"
+
+    // Body Composition (Tare)
+    case weight = "weight"
+    case bmi = "bmi"
+    case height = "height"
+    case bodyFatPercentage = "body-fat-percentage"
+    case leanBodyMass = "lean-body-mass"
+
+    // Dietary Nutrition (Gram)
+    case dietaryEnergy = "dietary-energy"
+    case dietaryProtein = "dietary-protein"
+    case dietaryCarbohydrates = "dietary-carbohydrates"
+    case dietaryFatTotal = "dietary-fat-total"
+    case dietaryFiber = "dietary-fiber"
+    case dietaryWater = "dietary-water"
+
+    // Running Dynamics & Effort
+    case runningSpeed = "running-speed"
+    case runningPower = "running-power"
+    case runningStrideLength = "running-stride-length"
+    case runningGroundContact = "running-ground-contact"
+    case runningVerticalOscillation = "running-vertical-oscillation"
+    case workoutEffortScore = "workout-effort-score"
+    case estimatedWorkoutEffortScore = "estimated-workout-effort-score"
+
+    public var quantityTypeIdentifier: HKQuantityTypeIdentifier {
+        switch self {
+        case .heartRate: return .heartRate
+        case .restingHeartRate: return .restingHeartRate
+        case .hrv: return .heartRateVariabilitySDNN
+        case .heartRateRecovery: return .heartRateRecoveryOneMinute
+        case .vo2max: return .vo2Max
+        case .respiratoryRate: return .respiratoryRate
+        case .spo2: return .oxygenSaturation
+        case .walkingHeartRate: return .walkingHeartRateAverage
+        case .wristTemperature: return .appleSleepingWristTemperature
+        case .steps: return .stepCount
+        case .activeEnergy: return .activeEnergyBurned
+        case .basalEnergy: return .basalEnergyBurned
+        case .exerciseTime: return .appleExerciseTime
+        case .distance: return .distanceWalkingRunning
+        case .weight: return .bodyMass
+        case .bmi: return .bodyMassIndex
+        case .height: return .height
+        case .bodyFatPercentage: return .bodyFatPercentage
+        case .leanBodyMass: return .leanBodyMass
+        case .dietaryEnergy: return .dietaryEnergyConsumed
+        case .dietaryProtein: return .dietaryProtein
+        case .dietaryCarbohydrates: return .dietaryCarbohydrates
+        case .dietaryFatTotal: return .dietaryFatTotal
+        case .dietaryFiber: return .dietaryFiber
+        case .dietaryWater: return .dietaryWater
+        case .runningSpeed: return .runningSpeed
+        case .runningPower: return .runningPower
+        case .runningStrideLength: return .runningStrideLength
+        case .runningGroundContact: return .runningGroundContactTime
+        case .runningVerticalOscillation: return .runningVerticalOscillation
+        case .workoutEffortScore: return .workoutEffortScore
+        case .estimatedWorkoutEffortScore: return .estimatedWorkoutEffortScore
+        }
+    }
+
+    public var unit: HKUnit {
+        switch self {
+        case .heartRate, .restingHeartRate, .walkingHeartRate, .heartRateRecovery, .respiratoryRate:
+            return HKUnit.count().unitDivided(by: .minute())
+        case .hrv:
+            return .secondUnit(with: .milli)
+        case .vo2max:
+            return HKUnit.literUnit(with: .milli)
+                .unitDivided(by: HKUnit.gramUnit(with: .kilo).unitMultiplied(by: .minute()))
+        case .spo2, .bodyFatPercentage:
+            return .percent()
+        case .wristTemperature:
+            return .degreeCelsius()
+        case .steps:
+            return .count()
+        case .activeEnergy, .basalEnergy, .dietaryEnergy:
+            return .kilocalorie()
+        case .exerciseTime:
+            return .minute()
+        case .distance:
+            return .meter()
+        case .weight, .leanBodyMass:
+            return .gramUnit(with: .kilo)
+        case .bmi:
+            return .count()
+        case .height:
+            return .meterUnit(with: .centi)
+        case .dietaryProtein, .dietaryCarbohydrates, .dietaryFatTotal, .dietaryFiber:
+            return .gram()
+        case .dietaryWater:
+            return .literUnit(with: .milli)
+        case .runningSpeed:
+            return HKUnit.meter().unitDivided(by: .second())
+        case .runningPower:
+            return .watt()
+        case .runningStrideLength:
+            return .meter()
+        case .runningGroundContact:
+            return .secondUnit(with: .milli)
+        case .runningVerticalOscillation:
+            return .meterUnit(with: .centi)
+        case .workoutEffortScore, .estimatedWorkoutEffortScore:
+            return .appleEffortScore()
+        }
+    }
+
+    public var isCumulative: Bool {
+        switch self {
+        case .steps, .activeEnergy, .basalEnergy, .exerciseTime, .distance,
+             .dietaryEnergy, .dietaryProtein, .dietaryCarbohydrates,
+             .dietaryFatTotal, .dietaryFiber, .dietaryWater:
+            return true
+        default:
+            return false
+        }
+    }
+
+    public var quantityType: HKQuantityType? {
+        HKQuantityType.quantityType(forIdentifier: quantityTypeIdentifier)
+    }
+}
+
+public enum HealthActivityTypeMapper: Sendable {
+    public static func canonicalName(for type: HKWorkoutActivityType) -> String {
+        switch type {
+        case .running: return "running"
+        case .cycling: return "cycling"
+        case .walking: return "walking"
+        case .swimming: return "swimming"
+        case .hiking: return "hiking"
+        case .yoga: return "yoga"
+        case .functionalStrengthTraining: return "functional_strength"
+        case .traditionalStrengthTraining: return "strength_training"
+        case .highIntensityIntervalTraining: return "hiit"
+        case .elliptical: return "elliptical"
+        case .rowing: return "rowing"
+        case .stairClimbing: return "stair_climbing"
+        case .crossTraining: return "cross_training"
+        case .mixedCardio: return "mixed_cardio"
+        case .coreTraining: return "core_training"
+        case .cooldown: return "cooldown"
+        case .cardioDance, .socialDance: return "dance"
+        default: return "other"
+        }
+    }
+
+    public static func activityType(from name: String) -> HKWorkoutActivityType? {
+        switch name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "running", "run": return .running
+        case "cycling", "bike", "ride": return .cycling
+        case "walking", "walk": return .walking
+        case "swimming", "swim": return .swimming
+        case "hiking", "hike": return .hiking
+        case "yoga": return .yoga
+        case "functional_strength", "functionalstrength": return .functionalStrengthTraining
+        case "strength_training", "strength", "traditional_strength": return .traditionalStrengthTraining
+        case "hiit", "high_intensity_interval_training": return .highIntensityIntervalTraining
+        case "elliptical": return .elliptical
+        case "rowing", "row": return .rowing
+        case "stair_climbing", "stairs": return .stairClimbing
+        case "cross_training": return .crossTraining
+        case "mixed_cardio": return .mixedCardio
+        case "core_training", "core": return .coreTraining
+        case "cooldown": return .cooldown
+        case "dance", "cardio_dance": return .cardioDance
+        case "other": return .other
+        default: return nil
+        }
+    }
+
+    public static func workoutEventName(for type: HKWorkoutEventType) -> String {
+        switch type {
+        case .pause: return "pause"
+        case .resume: return "resume"
+        case .lap: return "lap"
+        case .marker: return "marker"
+        case .motionPaused: return "motion_paused"
+        case .motionResumed: return "motion_resumed"
+        case .segment: return "segment"
+        case .pauseOrResumeRequest: return "pause_or_resume_request"
+        @unknown default: return "unknown"
+        }
+    }
+
+    public static func sleepStageName(for value: Int) -> String {
+        switch HKCategoryValueSleepAnalysis(rawValue: value) {
+        case .inBed: return "inBed"
+        case .asleepUnspecified: return "asleepUnspecified"
+        case .awake: return "awake"
+        case .asleepCore: return "asleepCore"
+        case .asleepDeep: return "asleepDeep"
+        case .asleepREM: return "asleepREM"
+        default: return "unknown"
+        }
+    }
+
+    public static func distanceQuantityType(for activity: HKWorkoutActivityType) -> HKQuantityType? {
+        switch activity {
+        case .cycling:
+            return HKQuantityType.quantityType(forIdentifier: .distanceCycling)
+        case .swimming:
+            return HKQuantityType.quantityType(forIdentifier: .distanceSwimming)
+        default:
+            return HKQuantityType.quantityType(forIdentifier: .distanceWalkingRunning)
+        }
+    }
+}
+
+public enum KnurlHealthKitPermissions: Sendable {
+    public static func readTypes() -> Set<HKObjectType> {
+        var types = Set<HKObjectType>()
+        for metric in HealthMetricKind.allCases {
+            if let qt = metric.quantityType {
+                types.insert(qt)
+            }
+        }
+        if let cyclingDist = HKQuantityType.quantityType(forIdentifier: .distanceCycling) {
+            types.insert(cyclingDist)
+        }
+        if let swimmingDist = HKQuantityType.quantityType(forIdentifier: .distanceSwimming) {
+            types.insert(swimmingDist)
+        }
+        types.insert(HKObjectType.workoutType())
+        if let sleepType = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) {
+            types.insert(sleepType)
+        }
+        types.insert(HKObjectType.activitySummaryType())
+        return types
+    }
+
+    /// Phase 2 seam: Knurl Phase 1 is read-only for Apple Health unless strength writing is enabled.
+    public static func phase2StrengthWriteTypes() -> Set<HKSampleType> {
+        var types = Set<HKSampleType>()
+        types.insert(HKObjectType.workoutType())
+        if let effort = HKQuantityType.quantityType(forIdentifier: .workoutEffortScore) {
+            types.insert(effort)
+        }
+        return types
+    }
+
+    /// Background observer sample types: workouts get `.immediate`, rollups get `.hourly`.
+    public static func observedSampleTypes() -> [(type: HKSampleType, frequency: HKUpdateFrequency)] {
+        var list: [(HKSampleType, HKUpdateFrequency)] = [
+            (HKObjectType.workoutType(), .immediate)
+        ]
+        if let sleep = HKCategoryType.categoryType(forIdentifier: .sleepAnalysis) {
+            list.append((sleep, .hourly))
+        }
+        for metric: HealthMetricKind in [.hrv, .restingHeartRate, .weight, .dietaryEnergy] {
+            if let qt = metric.quantityType {
+                list.append((qt, .hourly))
+            }
+        }
+        return list
+    }
+}
+#endif

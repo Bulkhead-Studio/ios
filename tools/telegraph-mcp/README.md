@@ -2,6 +2,12 @@
 
 The **Engine Order Telegraph** between the **Bridge** (Claude, Codex/ChatGPT, Gemini, Grok, T3) and the **Engine Room** (Apple Health + Apple Watch via `Knurl`, `Tare`, and `Gram`).
 
-- **Reads (0 ms local):** Incremental HealthKit delta snapshots from the user's iCloud Ubiquity Container (workouts + per-lap splits, sleep stages, HRV/RHR, body composition from `Tare`, nutrition from `Gram`, and Phase 2 strength logs).
-- **Writes (agent → Watch):** Enqueues `PlannedWatchWorkout` records (`packages/BulkheadHealth`) into iCloud + Private CloudKit silent push so `Knurl` schedules them natively into Apple Watch Workout via `WorkoutScheduler`.
-- **Transport:** Local `stdio` MCP + optional private Streamable HTTP over localhost/Tailscale. Zero cloud servers.
+- **Zero-dependency Swift 6 binary:** Directly links `../../packages/BulkheadCore` and `../../packages/BulkheadHealth` for zero schema drift and instant native startup.
+- **Read tools:** `get_workouts` (with per-lap `workoutActivities`), `get_daily_summary` (sleep stages, HRV, RHR, VO2max, `Tare` body comp, `Gram` nutrition), `get_sync_status`.
+- **Write tools:** `schedule_watch_workout` (validates via Apple `WorkoutKit` rules before writing to iCloud `inbox/planned-workouts/` + optional `--cloudkit-nudge`), `list_planned_workouts`, `cancel_planned_workout`.
+- **Run:**
+  ```sh
+  swift test
+  swift run telegraph-mcp --container <path>                # stdio MCP (default)
+  swift run telegraph-mcp --http 127.0.0.1:8787             # optional Streamable HTTP
+  ```

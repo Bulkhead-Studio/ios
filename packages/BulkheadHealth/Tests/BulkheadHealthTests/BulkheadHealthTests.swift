@@ -1,6 +1,128 @@
 import Foundation
 import Testing
+import BulkheadCore
 @testable import BulkheadHealth
+#if canImport(HealthKit)
+import HealthKit
+#endif
+#if canImport(WorkoutKit)
+import WorkoutKit
+#endif
+
+// MARK: - Test Doubles
+
+private final class MockWebhookTransport: WebhookTransport, @unchecked Sendable {
+    struct RecordedRequest: Sendable {
+        let url: URL?
+        let headers: [String: String]
+        let body: Data
+        let preferBackground: Bool
+    }
+
+    private let lock = NSLock()
+    private var nextStatusCodes: [Result<Int, Error>]
+    private var recorded: [RecordedRequest] = []
+
+    init(responses: [Result<Int, Error>]) {
+        self.nextStatusCodes = responses
+    }
+
+    func send(_ request: URLRequest, body: Data, preferBackground: Bool) async throws -> Int {
+        let outcome: Result<Int, Error> = lock.withLock {
+            recorded.append(RecordedRequest(
+                url: request.url,
+                headers: request.allHTTPHeaderFields ?? [:],
+                body: body,
+                preferBackground: preferBackground
+            ))
+            if nextStatusCodes.isEmpty {
+                return .success(200)
+            }
+            return nextStatusCodes.removeFirst()
+        }
+        return try outcome.get()
+    }
+
+    func recordedRequests() -> [RecordedRequest] {
+        lock.withLock { recorded }
+    }
+}
+
+#if canImport(HealthKit) && canImport(WorkoutKit)
+private final class FakeHealthKitDataSource: HealthKitDataSource, @unchecked Sendable {
+    private let lock = NSLock()
+    var available: Bool = true
+    var workoutBatchResults: [Result<WorkoutDeltaBatch, Error>] = []
+    var dailySummaries: [DailyHealthSummary] = []
+    var observedAnchors: [Data?] = []
+
+    func isHealthDataAvailable() -> Bool { available }
+    func requestReadAuthorization() async throws {}
+    func enableBackgroundObservers(onChange: @escaping @Sendable () -> Void) async throws -> Bool { true }
+
+    func fetchWorkoutDeltas(anchorData: Data?) async throws -> WorkoutDeltaBatch {
+        let result: Result<WorkoutDeltaBatch, Error> = lock.withLock {
+            observedAnchors.append(anchorData)
+            if workoutBatchResults.isEmpty {
+                return .success(WorkoutDeltaBatch(workouts: [], nextAnchorData: anchorData))
+            }
+            return workoutBatchResults.removeFirst()
+        }
+        return try result.get()
+    }
+
+    func fetchDailySummaries(days: Int, referenceDate: Date) async throws -> [DailyHealthSummary] {
+        lock.withLock { dailySummaries }
+    }
+}
+
+private final class FakeWatchScheduler: WatchWorkoutScheduling, @unchecked Sendable {
+    private let lock = NSLock()
+    private var scheduled: [UUID: PlannedWatchWorkout] = [:]
+    private var removedIDs: [UUID] = []
+
+    func isSupported() -> Bool { true }
+    func authorizationState() async -> WatchSchedulerAuthState { .authorized }
+    func requestAuthorization() async -> WatchSchedulerAuthState { .authorized }
+
+    func schedule(_ planned: PlannedWatchWorkout) async throws -> WorkoutPlan {
+        let plan = try WorkoutPlanBuilder.buildWorkoutPlan(from: planned)
+        lock.withLock { scheduled[planned.id] = planned }
+        return plan
+    }
+
+    func remove(_ planned: PlannedWatchWorkout) async throws {
+        lock.withLock {
+            scheduled.removeValue(forKey: planned.id)
+            removedIDs.append(planned.id)
+        }
+    }
+
+    func scheduledPlans() async -> [ScheduledWatchPlanSummary] {
+        lock.withLock {
+            scheduled.values.map {
+                ScheduledWatchPlanSummary(
+                    id: $0.id,
+                    displayName: $0.displayName,
+                    activityType: $0.activityType,
+                    scheduledDate: $0.scheduledFor,
+                    isComplete: false
+                )
+            }
+        }
+    }
+
+    func removeAll() async {
+        lock.withLock { scheduled.removeAll() }
+    }
+
+    func removed() -> [UUID] {
+        lock.withLock { removedIDs }
+    }
+}
+#endif
+
+// MARK: - Model & Schema Tests
 
 @Test func workoutDeltaAndPlannedWatchWorkoutRoundTripJSON() throws {
     let id = UUID()
@@ -32,13 +154,12 @@ import Testing
         ]
     )
 
-    let encoder = JSONEncoder()
-    encoder.dateEncodingStrategy = .iso8601
-    let decoder = JSONDecoder()
-    decoder.dateDecodingStrategy = .iso8601
+    let encoder = BulkheadHealthCodec.makeEncoder()
+    let decoder = BulkheadHealthCodec.makeDecoder()
 
     let decoded = try decoder.decode(WorkoutDeltaRecord.self, from: encoder.encode(workout))
     #expect(decoded == workout)
+    #expect(decoded.paceSecondsPerKilometer == 375.0)
 
     let plan = PlannedWatchWorkout(
         id: id,
@@ -59,3 +180,360 @@ import Testing
     let decodedPlan = try decoder.decode(PlannedWatchWorkout.self, from: encoder.encode(plan))
     #expect(decodedPlan == plan)
 }
+
+@Test func phase2StrengthMetadataSeamProducesIdempotentHealthKitKeys() {
+    let extID = UUID()
+    let seam = StrengthWorkoutMetadataSeam(
+        externalUUID: extID,
+        syncVersion: 2,
+        brandName: "Upper Strength A",
+        isIndoor: true,
+        isCoached: false,
+        effortScore: 8
+    )
+    #if canImport(HealthKit)
+    let dict = seam.healthKitMetadataDictionary()
+    #expect(dict[HKMetadataKeyExternalUUID] as? String == extID.uuidString)
+    #expect(dict[HKMetadataKeySyncIdentifier] as? String == "knurl.strength.\(extID.uuidString.lowercased())")
+    #expect(dict[HKMetadataKeySyncVersion] as? Int == 2)
+    #expect(dict[HKMetadataKeyWorkoutBrandName] as? String == "Upper Strength A")
+    #expect(dict[HKMetadataKeyIndoorWorkout] as? Bool == true)
+
+    let start = Date(timeIntervalSince1970: 1_796_800_000)
+    let sample = seam.effortScoreSample(start: start, end: start.addingTimeInterval(2400))
+    #expect(sample != nil)
+    #expect(sample?.quantity.doubleValue(for: .appleEffortScore()) == 8.0)
+    #endif
+}
+
+// MARK: - Container Store Tests
+
+@Test func coordinatedContainerStorePersistsAndFiltersAllRecordTypes() throws {
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("bulkhead-container-test-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let store = CoordinatedContainerFileStore(rootURL: tempDir)
+    let baseDate = Date(timeIntervalSince1970: 1_796_800_000)
+
+    let run = WorkoutDeltaRecord(
+        externalUUID: UUID(),
+        activityType: "running",
+        start: baseDate,
+        end: baseDate.addingTimeInterval(1800),
+        durationSeconds: 1800,
+        distanceMeters: 5000
+    )
+    let ride = WorkoutDeltaRecord(
+        externalUUID: UUID(),
+        activityType: "cycling",
+        start: baseDate.addingTimeInterval(3600),
+        end: baseDate.addingTimeInterval(7200),
+        durationSeconds: 3600,
+        distanceMeters: 25_000
+    )
+    try store.saveWorkout(run)
+    try store.saveWorkout(ride)
+
+    let all = try store.loadWorkouts()
+    #expect(all.count == 2)
+    #expect(all.first?.activityType == "cycling")
+
+    let onlyRuns = try store.loadWorkouts(activityType: "running")
+    #expect(onlyRuns == [run])
+
+    let summary = DailyHealthSummary(
+        day: "2026-12-09",
+        updatedAt: baseDate,
+        sleep: SleepSummary(totalHours: 7.5, deepHours: 1.4, remHours: 1.9, coreHours: 4.2, awakeHours: 0.3),
+        recovery: RecoverySummary(hrvSDNNMs: 68, restingHeartRateBPM: 51, vo2Max: 52.4),
+        bodyComposition: BodyCompositionSummary(weightKg: 76.2, bodyFatPercent: 14.8, sourceName: "Tare"),
+        nutrition: NutritionSummary(energyKcal: 2350, proteinGrams: 175, carbohydratesGrams: 240, fatGrams: 72)
+    )
+    try store.saveDailySummary(summary)
+    let loadedDay = try store.loadDailySummaries(exactDay: "2026-12-09")
+    #expect(loadedDay == [summary])
+
+    let plan = PlannedWatchWorkout(
+        activityType: "running",
+        displayName: "Threshold 4x5m",
+        scheduledFor: baseDate.addingTimeInterval(86400),
+        blocks: [
+            PlannedIntervalBlock(
+                iterations: 4,
+                work: PlannedWorkoutStep(displayName: "Threshold", goalKind: .timeSeconds, goalValue: 300),
+                recovery: PlannedWorkoutStep(displayName: "Float", goalKind: .timeSeconds, goalValue: 120)
+            )
+        ]
+    )
+    try store.savePlannedWorkout(plan)
+    #expect(try store.loadPlannedWorkouts(status: .pending) == [plan])
+
+    try store.deletePlannedWorkout(id: plan.id)
+    #expect(try store.loadPlannedWorkout(id: plan.id) == nil)
+}
+
+// MARK: - WorkoutKit Builder & Inbox Processor Tests
+
+#if canImport(HealthKit) && canImport(WorkoutKit)
+@Test func workoutPlanBuilderTranslatesCustomSingleGoalAndPacerAndRejectsInvalid() throws {
+    let start = Date(timeIntervalSince1970: 1_796_850_000)
+
+    let customPlanned = PlannedWatchWorkout(
+        kind: .custom,
+        activityType: "running",
+        isIndoor: false,
+        displayName: "6x400m Track",
+        scheduledFor: start,
+        warmup: PlannedWorkoutStep(displayName: "Jog", goalKind: .timeSeconds, goalValue: 600, alertKind: .heartRateZone, alertMin: 2),
+        blocks: [
+            PlannedIntervalBlock(
+                iterations: 6,
+                work: PlannedWorkoutStep(
+                    displayName: "400m Fast",
+                    goalKind: .distanceMeters,
+                    goalValue: 400,
+                    alertKind: .paceRangeSecondsPerKm,
+                    alertMin: 225,
+                    alertMax: 240
+                ),
+                recovery: PlannedWorkoutStep(
+                    displayName: "Recover",
+                    goalKind: .timeSeconds,
+                    goalValue: 90,
+                    alertKind: .heartRateRange,
+                    alertMin: 110,
+                    alertMax: 135
+                )
+            )
+        ],
+        cooldown: PlannedWorkoutStep(displayName: "Easy", goalKind: .timeSeconds, goalValue: 300)
+    )
+    let customPlan = try WorkoutPlanBuilder.buildWorkoutPlan(from: customPlanned)
+    #expect(customPlan.id == customPlanned.id)
+    if case .custom(let built) = customPlan.workout {
+        #expect(built.displayName == "6x400m Track")
+        #expect(built.blocks.count == 1)
+        #expect(built.blocks[0].iterations == 6)
+    } else {
+        Issue.record("Expected custom workout")
+    }
+
+    let singlePlanned = PlannedWatchWorkout(
+        kind: .singleGoal,
+        activityType: "running",
+        displayName: "5K Run",
+        scheduledFor: start,
+        singleGoal: PlannedWorkoutStep(goalKind: .distanceMeters, goalValue: 5000)
+    )
+    let singlePlan = try WorkoutPlanBuilder.buildWorkoutPlan(from: singlePlanned)
+    if case .goal(let single) = singlePlan.workout {
+        #expect(single.activity == .running)
+    } else {
+        Issue.record("Expected single goal workout")
+    }
+
+    let pacerPlanned = PlannedWatchWorkout(
+        kind: .pacer,
+        activityType: "running",
+        displayName: "Sub-20 5K",
+        scheduledFor: start,
+        pacerDistanceMeters: 5000,
+        pacerDurationSeconds: 1200
+    )
+    let pacerPlan = try WorkoutPlanBuilder.buildWorkoutPlan(from: pacerPlanned)
+    if case .pacer(let pacer) = pacerPlan.workout {
+        #expect(pacer.distance.converted(to: .meters).value == 5000)
+    } else {
+        Issue.record("Expected pacer workout")
+    }
+
+    let badActivity = PlannedWatchWorkout(
+        kind: .custom,
+        activityType: "not_a_real_sport",
+        displayName: "Invalid",
+        scheduledFor: start,
+        blocks: [PlannedIntervalBlock(iterations: 1, work: PlannedWorkoutStep(goalKind: .timeSeconds, goalValue: 60))]
+    )
+    #expect(throws: WorkoutPlanValidationError.unsupportedActivity("not_a_real_sport")) {
+        try WorkoutPlanBuilder.buildWorkoutPlan(from: badActivity)
+    }
+
+    let emptyCustom = PlannedWatchWorkout(
+        kind: .custom,
+        activityType: "running",
+        displayName: "Empty",
+        scheduledFor: start
+    )
+    #expect(throws: WorkoutPlanValidationError.missingBlocksOrSteps) {
+        try WorkoutPlanBuilder.buildWorkoutPlan(from: emptyCustom)
+    }
+}
+
+@Test func workoutInboxProcessorSchedulesPendingAndRemovesCancelled() async throws {
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("bulkhead-inbox-test-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let store = CoordinatedContainerFileStore(rootURL: tempDir)
+    let scheduler = FakeWatchScheduler()
+    let processor = WorkoutInboxProcessor(store: store, scheduler: scheduler)
+
+    let pendingPlan = PlannedWatchWorkout(
+        kind: .singleGoal,
+        activityType: "running",
+        displayName: "Morning 30m",
+        scheduledFor: Date().addingTimeInterval(3600),
+        singleGoal: PlannedWorkoutStep(goalKind: .timeSeconds, goalValue: 1800),
+        status: .pending
+    )
+    let cancelledPlan = PlannedWatchWorkout(
+        kind: .singleGoal,
+        activityType: "running",
+        displayName: "Old Plan",
+        scheduledFor: Date().addingTimeInterval(7200),
+        singleGoal: PlannedWorkoutStep(goalKind: .timeSeconds, goalValue: 900),
+        status: .cancelled
+    )
+    try store.savePlannedWorkout(pendingPlan)
+    try store.savePlannedWorkout(cancelledPlan)
+
+    let report = try await processor.processInbox()
+    #expect(report.scheduledIDs == [pendingPlan.id])
+    #expect(report.cancelledIDs == [cancelledPlan.id])
+    #expect(report.failedIDs.isEmpty)
+
+    let updatedPending = try store.loadPlannedWorkout(id: pendingPlan.id)
+    #expect(updatedPending?.status == .scheduled)
+    #expect(try store.loadPlannedWorkout(id: cancelledPlan.id) == nil)
+    #expect(scheduler.removed() == [cancelledPlan.id])
+}
+#endif
+
+// MARK: - Webhook Dispatcher Tests
+
+@Test func webhookDispatcherSignsWithKeychainSecretAndBuffersOfflineRetries() async throws {
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("bulkhead-webhook-test-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let keychain = InMemoryKeychainStore()
+    let transport = MockWebhookTransport(responses: [
+        .failure(WebhookError.transportFailure("offline")),
+        .success(200)
+    ])
+    let endpoint = URL(string: "https://hooks.example.test/api/hooks/knurl")!
+    let dispatcher = WebhookDispatcher(
+        configuration: WebhookConfiguration(
+            endpointURL: endpoint,
+            isEnabled: true,
+            authMode: .bearerAndHMAC
+        ),
+        keychain: keychain,
+        transport: transport,
+        queueFileURL: tempDir.appendingPathComponent("queue.json")
+    )
+    let testSecret = "knurl-test-key"
+    try await dispatcher.setSecret(testSecret)
+
+    let now = Date(timeIntervalSince1970: 1_796_800_000)
+    let payload = WebhookEventPayload(event: .ping, timestamp: now)
+
+    // First attempt fails -> queued cleanly on disk.
+    let firstReceipt = await dispatcher.dispatch(payload, now: now)
+    #expect(firstReceipt == nil)
+    #expect(await dispatcher.pendingDeliveries().count == 1)
+
+    // Flush after retry backoff -> succeeds and empties queue.
+    let flushed = await dispatcher.flushQueue(now: now.addingTimeInterval(60))
+    #expect(flushed == 1)
+    #expect(await dispatcher.pendingDeliveries().isEmpty)
+
+    let requests = transport.recordedRequests()
+    #expect(requests.count == 2)
+    let req = try #require(requests.last)
+    #expect(req.headers["Authorization"] == "Bearer \(testSecret)")
+    let timestamp = try #require(req.headers["X-Knurl-Timestamp"])
+    let expectedSig = "sha256=" + WebhookDispatcher.hmacSHA256Hex(
+        body: req.body,
+        timestamp: timestamp,
+        secret: testSecret
+    )
+    #expect(req.headers["X-Knurl-Signature"] == expectedSig)
+
+    // Plaintext HTTP on non-localhost is rejected.
+    #expect(throws: WebhookError.insecureScheme("http")) {
+        try WebhookDispatcher.validateEndpointURL(URL(string: "http://remote.example.test/hook")!)
+    }
+    try WebhookDispatcher.validateEndpointURL(URL(string: "http://127.0.0.1:8787/hook")!)
+}
+
+// MARK: - HealthDeltaSyncEngine Locked-Phone & Anchored Delta Tests
+
+#if canImport(HealthKit) && canImport(WorkoutKit)
+@Test func syncEngineHandlesDatabaseInaccessibleThenRetriesCleanlyOnUnlock() async throws {
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("bulkhead-sync-test-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let containerStore = CoordinatedContainerFileStore(rootURL: tempDir)
+    let anchorStore = InMemoryAnchorStore()
+    let dataSource = FakeHealthKitDataSource()
+    let start = Date(timeIntervalSince1970: 1_796_800_000)
+    let workout = WorkoutDeltaRecord(
+        externalUUID: UUID(),
+        activityType: "running",
+        start: start,
+        end: start.addingTimeInterval(1500),
+        durationSeconds: 1500,
+        distanceMeters: 4200,
+        segments: [
+            WorkoutSegmentRecord(
+                activityType: "running",
+                start: start,
+                end: start.addingTimeInterval(750),
+                durationSeconds: 750,
+                distanceMeters: 2100,
+                averageHeartRateBPM: 152
+            )
+        ]
+    )
+    let anchorBytes = Data("anchor-v1".utf8)
+    dataSource.workoutBatchResults = [
+        .failure(HealthSyncError.databaseInaccessible),
+        .success(WorkoutDeltaBatch(workouts: [workout], nextAnchorData: anchorBytes))
+    ]
+    dataSource.dailySummaries = [
+        DailyHealthSummary(
+            day: "2026-12-09",
+            updatedAt: start,
+            recovery: RecoverySummary(hrvSDNNMs: 71, restingHeartRateBPM: 49)
+        )
+    ]
+
+    let engine = HealthDeltaSyncEngine(
+        dataSource: dataSource,
+        containerStore: containerStore,
+        anchorStore: anchorStore,
+        deviceName: "Test iPhone"
+    )
+
+    // 1. Locked-phone background wake fails with errorDatabaseInaccessible:
+    //    no anchor saved, pendingUnlockRetry set, status records lock state.
+    let lockedOutcome = await engine.syncNow(now: start)
+    #expect(lockedOutcome.deferredUntilUnlock == true)
+    #expect(lockedOutcome.status.wasDatabaseInaccessible == true)
+    #expect(await engine.isPendingUnlockRetry() == true)
+    #expect(try anchorStore.loadAnchorData(forKey: HealthDeltaSyncEngine.workoutAnchorKey) == nil)
+
+    // 2. Device unlocks -> retryIfNeededOnUnlock succeeds, persists workout + daily + anchor.
+    let unlockedOutcome = try #require(await engine.retryIfNeededOnUnlock())
+    #expect(unlockedOutcome.deferredUntilUnlock == false)
+    #expect(unlockedOutcome.syncedWorkouts == [workout])
+    #expect(unlockedOutcome.status.wasDatabaseInaccessible == false)
+    #expect(unlockedOutcome.status.workoutsSyncedCount == 1)
+    #expect(unlockedOutcome.status.dailyDaysSyncedCount == 1)
+    #expect(await engine.isPendingUnlockRetry() == false)
+    #expect(try anchorStore.loadAnchorData(forKey: HealthDeltaSyncEngine.workoutAnchorKey) == anchorBytes)
+}
+#endif
