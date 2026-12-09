@@ -3,6 +3,7 @@
 // saves user corrections to the shared App Group, retrains the pure-Swift classifier in <50 ms,
 // and returns .none so iOS NEVER transmits any SMS or network report (0 data collection).
 
+import BulkheadUI
 import IdentityLookup
 import IdentityLookupUI
 import MessanenCore
@@ -110,7 +111,7 @@ private struct ReporterSheetView: View {
                 if let saved = savedVerdict {
                     HStack(spacing: 8) {
                         Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
+                            .foregroundStyle(BulkheadPalette.gaugeEmerald)
                         Text(
                             saved == .junk
                                 ? "Learned as Spam · tap Done above"
@@ -120,7 +121,7 @@ private struct ReporterSheetView: View {
                     }
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.green.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .background(BulkheadPalette.gaugeEmerald.opacity(0.14), in: RoundedRectangle(cornerRadius: BulkheadMetrics.compactPadding, style: .continuous))
                 }
             }
             .padding(16)
@@ -168,9 +169,9 @@ private struct ReporterSheetView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(6)
         }
-        .padding(14)
+        .padding(BulkheadMetrics.compactPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: BulkheadMetrics.cardCornerRadius, style: .continuous))
     }
 
     @ViewBuilder
@@ -182,7 +183,7 @@ private struct ReporterSheetView: View {
                     systemImage: d.action == .junk ? "hand.raised.fill" : "checkmark.shield.fill"
                 )
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(d.action == .junk ? .red : .green)
+                .foregroundStyle(d.action == .junk ? .red : BulkheadPalette.gaugeEmerald)
 
                 Spacer()
 
@@ -190,24 +191,24 @@ private struct ReporterSheetView: View {
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, BulkheadMetrics.compactPadding)
             .padding(.vertical, 10)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: BulkheadMetrics.compactPadding, style: .continuous))
         }
     }
 
     private var teachActions: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: BulkheadMetrics.glassGroupSpacing) {
             if !primaryMessage.sender.isEmpty {
                 Toggle("Always pin sender (\(primaryMessage.sender))", isOn: $pinSender)
                     .font(.subheadline)
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, BulkheadMetrics.compactPadding)
                     .padding(.vertical, 10)
-                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: BulkheadMetrics.compactPadding, style: .continuous))
             }
 
-            GlassEffectContainer(spacing: 10) {
-                HStack(spacing: 10) {
+            GlassEffectContainer(spacing: BulkheadMetrics.glassGroupSpacing) {
+                HStack(spacing: BulkheadMetrics.glassGroupSpacing) {
                     Button {
                         teach(desiredAction: .junk)
                     } label: {
@@ -228,7 +229,7 @@ private struct ReporterSheetView: View {
                             .padding(.vertical, 8)
                     }
                     .buttonStyle(.glassProminent)
-                    .tint(.green)
+                    .tint(BulkheadPalette.gaugeEmerald)
                 }
             }
         }

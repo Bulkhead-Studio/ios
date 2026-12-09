@@ -1,11 +1,12 @@
 // Minimal Keychain wrapper for storing the user's Gemini API key strictly on-device.
 // Never uses UserDefaults, iCloud sync, or plaintext files.
 
+import BulkheadCore
 import Foundation
 import Security
 
 enum KeychainStore {
-    private static let service = "messanen.gemini.apikey"
+    private static let service = "\(BulkheadVessel.messanen.rawValue).gemini.apikey"
     private static let account = "default"
 
     static func loadAPIKey() -> String {

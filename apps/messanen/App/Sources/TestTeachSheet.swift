@@ -2,6 +2,7 @@
 // uses native PasteButton (zero iOS "Allow Paste" popup), dismisses keyboard cleanly, and lets
 // the user flip any wrong classification in 1 tap (<50 ms local retrain).
 
+import BulkheadUI
 import MessanenCore
 import SwiftUI
 
@@ -96,7 +97,7 @@ struct TestTeachSheet: View {
                                 systemImage: d.action == .junk ? "hand.raised.fill" : "checkmark.shield.fill"
                             )
                             .font(.headline)
-                            .foregroundStyle(d.action == .junk ? .red : .green)
+                            .foregroundStyle(d.action == .junk ? .red : BulkheadPalette.gaugeEmerald)
                             Spacer()
                             Text(String(format: "%.2f ms", d.latencyMs))
                                 .font(.caption.monospacedDigit())
@@ -126,7 +127,7 @@ struct TestTeachSheet: View {
                             .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(flipTo == .allow ? .green : .red)
+                        .tint(flipTo == .allow ? BulkheadPalette.gaugeEmerald : .red)
                     }
                 }
             }

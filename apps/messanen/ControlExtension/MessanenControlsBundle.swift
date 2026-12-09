@@ -3,6 +3,7 @@
 // or toggle Strict Vault without switching apps.
 
 import AppIntents
+import BulkheadUI
 import MessanenCore
 import SwiftUI
 import WidgetKit
@@ -39,7 +40,7 @@ struct TeachAllowControl: ControlWidget {
             ControlWidgetButton(action: TeachClipboardAsAllowIntent()) {
                 Label("Teach Allow", systemImage: "checkmark.shield.fill")
             }
-            .tint(.green)
+            .tint(BulkheadPalette.gaugeEmerald)
         }
         .displayName("Teach Allow")
         .description("Rescue the copied SMS as Allow and trust its sender.")
@@ -58,7 +59,7 @@ struct VaultGateControl: ControlWidget {
             ) { on in
                 Label(on ? "Vault" : "Standard", systemImage: on ? "lock.shield.fill" : "shield.lefthalf.filled")
             }
-            .tint(.blue)
+            .tint(BulkheadPalette.marineBrass)
         }
         .displayName("Messanen Gate")
         .description("Toggle between Strict Vault (default-to-Spam) and Standard mode.")

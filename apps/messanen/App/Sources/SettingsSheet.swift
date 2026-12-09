@@ -1,6 +1,7 @@
 // Native iOS Settings sheet: Gate Policy, SOTA Gemini Distiller selector, Keychain API key,
 // Learned Corrections list, Messages & Control Center activation, and Privacy proof.
 
+import BulkheadUI
 import MessanenCore
 import SwiftUI
 
@@ -59,7 +60,7 @@ struct SettingsSheet: View {
                         if keySavedNotice {
                             Label("Saved", systemImage: "checkmark.circle.fill")
                                 .font(.caption)
-                                .foregroundStyle(.green)
+                                .foregroundStyle(BulkheadPalette.gaugeEmerald)
                         }
                     }
                 } header: {
@@ -73,7 +74,7 @@ struct SettingsSheet: View {
                         ForEach(store.pack.feedbackRecords.reversed()) { rec in
                             HStack(alignment: .top, spacing: 10) {
                                 Image(systemName: rec.desiredAction == .junk ? "hand.raised.fill" : "checkmark.shield.fill")
-                                    .foregroundStyle(rec.desiredAction == .junk ? .red : .green)
+                                    .foregroundStyle(rec.desiredAction == .junk ? .red : BulkheadPalette.gaugeEmerald)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(rec.sender.isEmpty ? "Unknown" : rec.sender)
                                         .font(.subheadline.weight(.semibold))
