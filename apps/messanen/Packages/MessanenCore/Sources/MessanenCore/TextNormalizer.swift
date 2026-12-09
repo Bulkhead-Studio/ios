@@ -56,17 +56,17 @@ public enum TextNormalizer {
         "\u{05F3}": "'", "\u{05F4}": "\"", "\u{2013}": "-", "\u{2014}": "-",
     ]
 
-    private static let urlRegex = try! NSRegularExpression(
+    private static let urlRegex = try! NSRegularExpression( // WHY: compile-time constant regex verified by MessanenCoreTests
         pattern: #"(?:https?://|www\.)[^\s<>()\"'\u0590-\u05FF]+"#,
         options: [.caseInsensitive]
     )
 
-    private static let bareDomainRegex = try! NSRegularExpression(
+    private static let bareDomainRegex = try! NSRegularExpression( // WHY: compile-time constant regex verified by MessanenCoreTests
         pattern: #"\b([a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?\.(?:co\.il|org\.il|gov\.il|ac\.il|com|net|org|io|ly|me|li|xyz|top|click|site|online|shop|vip)(?:/[^\s]*)?)\b"#,
         options: [.caseInsensitive]
     )
 
-    private static let otpDigitRegex = try! NSRegularExpression(
+    private static let otpDigitRegex = try! NSRegularExpression( // WHY: compile-time constant regex verified by MessanenCoreTests
         pattern: #"(?:^|[^0-9])([0-9]{4,8}|[0-9]{3}-[0-9]{3})(?:[^0-9]|$)"#
     )
 

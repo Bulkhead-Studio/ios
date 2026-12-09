@@ -12,7 +12,7 @@ let previewContainer: ModelContainer = {
         WeeklySummary.self
     ])
     let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
-    let container = try! ModelContainer(for: schema, configurations: [config])
+    let container = try! ModelContainer(for: schema, configurations: [config]) // WHY: Xcode Preview-only in-memory SwiftData fixture
 
     let goals = UserGoals()
     goals.proteinTarget = 7

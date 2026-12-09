@@ -27,7 +27,7 @@ struct GramApp: App {
         do {
             return try ModelContainer(for: schema, configurations: [config])
         } catch {
-            fatalError("Failed to create Gram ModelContainer: \(error)")
+            fatalError("Failed to create Gram ModelContainer: \(error)") // WHY: unrecoverable local SwiftData schema/store init failure at app launch
         }
     }()
 
