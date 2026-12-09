@@ -1,6 +1,6 @@
-// PointCategory — Core macro-point taxonomy, Naval Metal palette tints, and kcal/gram equivalents.
+// PointCategory — Core macro-point taxonomy, Naval Metal adaptive palette, and kcal/gram equivalents.
 // INVARIANT: Energy formula (P*200 + C*200 + F*120 + A*200 + X*200) is the single source of truth.
-// WHY: Aligns UI rings, widgets, goal wizard, and Apple Health Dietary* payloads without drift.
+// WHY: Aligns hero telemetry dial, widgets, goal wizard, and Apple Health Dietary* payloads without drift.
 
 import BulkheadUI
 import SwiftUI
@@ -35,7 +35,7 @@ enum PointCategory: String, CaseIterable, Codable, Identifiable, Sendable {
         }
     }
 
-    /// Short single-character label used on buttons and widgets.
+    /// Short single-character label used on rings, dock buttons, and widgets.
     var letter: String {
         switch self {
         case .protein: "P"
@@ -46,14 +46,14 @@ enum PointCategory: String, CaseIterable, Codable, Identifiable, Sendable {
         }
     }
 
-    /// Semantic Naval Metal + iOS adaptive tint for Light and Dark modes.
+    /// High-contrast Naval Metal instrument tints tuned for both obsidian dark and porcelain light canvases.
     var color: Color {
         switch self {
-        case .protein: .blue
+        case .protein: Color(red: 0.22, green: 0.58, blue: 0.96)
         case .carb: BulkheadPalette.marineBrass
         case .fat: BulkheadPalette.gaugeEmerald
-        case .alcohol: .purple
-        case .cheat: .red
+        case .alcohol: Color(red: 0.68, green: 0.44, blue: 0.96)
+        case .cheat: Color(red: 0.93, green: 0.35, blue: 0.34)
         }
     }
 
@@ -63,7 +63,7 @@ enum PointCategory: String, CaseIterable, Codable, Identifiable, Sendable {
         case .carb: "c.circle.fill"
         case .fat: "f.circle.fill"
         case .alcohol: "wineglass"
-        case .cheat: "flame"
+        case .cheat: "flame.fill"
         }
     }
 

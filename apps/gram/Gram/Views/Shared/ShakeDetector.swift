@@ -1,34 +1,54 @@
+// ShakeDetector — Zero-overlay SwiftUI shake-to-undo responder.
+// INVARIANT: Never create a competing UIWindow; keep responder view non-hit-testing (isUserInteractionEnabled = false).
+// WHY: Legacy SceneDelegate's second UIWindow swallowed all touches; a passive responder detects shake with zero UI interference.
+
 import SwiftUI
 import UIKit
 
-extension UIDevice {
-    static let deviceDidShakeNotification = Notification.Name("gramDeviceDidShake")
-}
+private final class ShakeResponderController: UIViewController {
+    var onShake: (() -> Void)?
 
-final class ShakeDetectingWindow: UIWindow {
+    override var canBecomeFirstResponder: Bool { true }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        becomeFirstResponder()
+    }
+
     override func motionEnded(_ motion: UIEvent.EventSubtype, with event: UIEvent?) {
         super.motionEnded(motion, with: event)
         if motion == .motionShake {
-            NotificationCenter.default.post(name: UIDevice.deviceDidShakeNotification, object: nil)
+            onShake?()
         }
     }
 }
 
-struct OnShakeModifier: ViewModifier {
-    let action: () -> Void
+private struct ShakeDetectorRepresentable: UIViewControllerRepresentable {
+    let onShake: () -> Void
 
-    func body(content: Content) -> some View {
-        content
-            .onReceive(
-                NotificationCenter.default.publisher(for: UIDevice.deviceDidShakeNotification)
-            ) { _ in
-                action()
-            }
+    func makeUIViewController(context: Context) -> ShakeResponderController {
+        let controller = ShakeResponderController()
+        controller.onShake = onShake
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: ShakeResponderController, context: Context) {
+        uiViewController.onShake = onShake
     }
 }
 
 extension View {
     func onShake(perform action: @escaping () -> Void) -> some View {
-        modifier(OnShakeModifier(action: action))
+        background(
+            ShakeDetectorRepresentable(onShake: action)
+                .allowsHitTesting(false)
+                .frame(width: 0, height: 0)
+        )
     }
 }

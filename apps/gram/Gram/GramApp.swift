@@ -1,14 +1,12 @@
-// GramApp — Entry point for Bulkhead Studio's frictionless macro-point tracker.
-// INVARIANT: Zero network entitlements, zero telemetry, Apple Health is the sole weight & nutrition kernel.
-// WHY: SwiftData persists only local point logs, goals, reminders, and weekly summaries — never a duplicate weight DB.
+// GramApp — Entry point for Bulkhead Studio's zero-friction Naval Metal + Liquid Glass macro instrument.
+// INVARIANT: Zero onboarding wall, zero network entitlements, zero duplicate weight DB; Apple Health is the kernel.
+// WHY: Opens straight into live <3-second logging while reconciling WidgetKit taps and flushing HealthKit safely.
 
 import SwiftData
 import SwiftUI
 
 @main
 struct GramApp: App {
-    @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
-    @AppStorage("hasCompletedOnboarding") private var hasCompletedOnboarding = false
     @State private var healthKit = HealthKitService()
 
     let modelContainer: ModelContainer = {
@@ -29,14 +27,8 @@ struct GramApp: App {
 
     var body: some Scene {
         WindowGroup {
-            Group {
-                if hasCompletedOnboarding {
-                    MainTabView()
-                } else {
-                    OnboardingContainerView()
-                }
-            }
-            .environment(healthKit)
+            GramRootView()
+                .environment(healthKit)
         }
         .modelContainer(modelContainer)
     }

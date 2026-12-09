@@ -1,17 +1,30 @@
-// TodayActionDockView — Liquid Glass floating macro action dock with tap (+inc), swipe-down (-inc), and long-press wheel.
-// INVARIANT: Sibling glass controls share one GlassEffectContainer(spacing:) for unified sampling & morphing.
-// WHY: Delivers <3-second logging with tactile haptics and native iOS 26/27 Liquid Glass craft.
+// TodayActionDockView — Unified Liquid Glass thumb-zone action dock for <3s macro logging.
+// INVARIANT: Sibling glass controls live in one GlassEffectContainer(spacing:) with @Namespace IDs.
+// WHY: Tap (+inc), swipe-down (-inc with drag hint), and long-press (wheel) deliver instant tactile control.
 
 import BulkheadUI
 import SwiftUI
 
 struct TodayActionDockView: View {
     let increment: Double
+    let proteinCurrent: Double
+    let carbCurrent: Double
+    let fatCurrent: Double
     let onAddMacro: (PointCategory, Double) -> Void
     let onCustom: () -> Void
 
+    @Namespace private var dockNS
     @State private var addTrigger = 0
     @State private var subtractTrigger = 0
+
+    private func current(for category: PointCategory) -> Double {
+        switch category {
+        case .protein: proteinCurrent
+        case .carb: carbCurrent
+        case .fat: fatCurrent
+        default: 0
+        }
+    }
 
     var body: some View {
         GlassEffectContainer(spacing: BulkheadMetrics.glassGroupSpacing) {
@@ -20,6 +33,7 @@ struct TodayActionDockView: View {
                     MacroDockButton(
                         category: category,
                         increment: increment,
+                        canDecrement: current(for: category) > 0,
                         onAdd: { delta in
                             if delta < 0 {
                                 subtractTrigger += 1
@@ -29,17 +43,19 @@ struct TodayActionDockView: View {
                             onAddMacro(category, delta)
                         }
                     )
+                    .glassEffectID(category.rawValue, in: dockNS)
                 }
 
                 CustomDockButton {
                     addTrigger += 1
                     onCustom()
                 }
+                .glassEffectID("custom", in: dockNS)
             }
         }
         .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 10)
         .sensoryFeedback(.impact(weight: .medium), trigger: addTrigger)
         .sensoryFeedback(.impact(weight: .light), trigger: subtractTrigger)
     }
@@ -50,56 +66,70 @@ struct TodayActionDockView: View {
 private struct MacroDockButton: View {
     let category: PointCategory
     let increment: Double
+    let canDecrement: Bool
     let onAdd: (Double) -> Void
 
     @State private var showPicker = false
-    @State private var gestureHandled = false
     @State private var longPressTrigger = 0
+    @State private var isPressed = false
+    @State private var dragOffsetY: CGFloat = 0
 
     var body: some View {
-        Button {
-            guard !gestureHandled else {
-                gestureHandled = false
-                return
-            }
-            onAdd(increment)
-        } label: {
-            VStack(spacing: 6) {
-                Text(category.letter)
-                    .font(.system(.headline, design: .rounded, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 36, height: 36)
-                    .background(category.color.gradient, in: .circle)
+        VStack(spacing: 5) {
+            ZStack {
+                Circle()
+                    .fill(category.color.gradient)
+                    .frame(width: 34, height: 34)
 
-                Text(category.displayName)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.primary)
+                Text(category.letter)
+                    .font(.system(size: 16, weight: .heavy, design: .rounded))
+                    .foregroundStyle(.white)
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 10)
-            .glassEffect(.regular.tint(category.color.opacity(0.14)).interactive(), in: .rect(cornerRadius: 18))
+
+            Text("+\(increment.pointString)")
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(.primary)
         }
-        .buttonStyle(.plain)
-        .simultaneousGesture(
-            LongPressGesture(minimumDuration: 0.45)
-                .onEnded { _ in
-                    gestureHandled = true
-                    longPressTrigger += 1
-                    showPicker = true
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 10)
+        .contentShape(.rect(cornerRadius: 20))
+        .glassEffect(.regular.tint(category.color.opacity(0.16)).interactive(), in: .rect(cornerRadius: 20))
+        .scaleEffect(isPressed ? 0.94 : 1.0)
+        .offset(y: min(max(dragOffsetY * 0.28, 0), 9))
+        .animation(.spring(duration: 0.22, bounce: 0.28), value: isPressed)
+        .onTapGesture {
+            pulsePress()
+            onAdd(increment)
+        }
+        .onLongPressGesture(minimumDuration: 0.42) {
+            longPressTrigger += 1
+            showPicker = true
+        }
+        .gesture(
+            DragGesture(minimumDistance: 22)
+                .onChanged { value in
+                    if canDecrement && value.translation.height > 0 && abs(value.translation.height) > abs(value.translation.width) {
+                        dragOffsetY = value.translation.height
+                    }
                 }
-        )
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 24)
                 .onEnded { value in
-                    if value.translation.height > 28 && abs(value.translation.height) > abs(value.translation.width) {
-                        gestureHandled = true
+                    withAnimation(.spring(duration: 0.25, bounce: 0.3)) {
+                        dragOffsetY = 0
+                    }
+                    if canDecrement && value.translation.height > 26 && abs(value.translation.height) > abs(value.translation.width) {
                         onAdd(-increment)
                     }
                 }
         )
         .sensoryFeedback(.impact(weight: .heavy), trigger: longPressTrigger)
-        .accessibilityLabel("Log \(category.displayName)")
-        .accessibilityHint("Tap to add \(increment.pointString), swipe down to subtract, or press and hold for custom amount.")
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel("Add \(increment.pointString) \(category.displayName)")
+        .accessibilityHint("Tap to add, swipe down to subtract, or hold for precision wheel.")
+        .accessibilityAction {
+            onAdd(increment)
+        }
         .sheet(isPresented: $showPicker) {
             WheelPickerSheet(
                 category: category,
@@ -109,6 +139,15 @@ private struct MacroDockButton: View {
                 }
             )
             .presentationDetents([.height(300)])
+            .presentationDragIndicator(.visible)
+        }
+    }
+
+    private func pulsePress() {
+        isPressed = true
+        Task {
+            try? await Task.sleep(for: .milliseconds(110))
+            isPressed = false
         }
     }
 }
@@ -120,22 +159,27 @@ private struct CustomDockButton: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 6) {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.headline)
-                    .foregroundStyle(BulkheadPalette.hullSteel)
-                    .frame(width: 36, height: 36)
-                    .background(BulkheadPalette.hullSteel.opacity(0.16), in: .circle)
+            VStack(spacing: 5) {
+                ZStack {
+                    Circle()
+                        .fill(BulkheadPalette.hullSteel.opacity(0.22))
+                        .frame(width: 34, height: 34)
 
-                Text("Custom")
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.primary)
+                    Image(systemName: "plus")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(.primary)
+                }
+
+                Text("More")
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 10)
-            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 18))
+            .contentShape(.rect(cornerRadius: 20))
+            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 20))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Custom Entry")
+        .accessibilityLabel("Meals, Extras & Custom Entry")
     }
 }

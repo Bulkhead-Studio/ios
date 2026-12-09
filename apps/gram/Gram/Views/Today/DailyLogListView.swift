@@ -50,7 +50,7 @@ struct DailyLogListView: View {
                             }
                         }
                         .listRowInsets(EdgeInsets())
-                        .listRowBackground(Color(.systemBackground))
+                        .listRowBackground(Color(.secondarySystemGroupedBackground))
                         .listRowSeparator(.hidden)
                 }
             }
@@ -130,7 +130,6 @@ struct EntryRowView: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .background(.background)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

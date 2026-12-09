@@ -1,22 +1,21 @@
-// WeightView — Live Apple Health body-weight & 10-day EMA trend chart overlaid with daily intake.
+// TrendsSheet — Live Apple Health weight + 10-day EMA & daily intake trend chart on a Liquid Glass surface.
 // INVARIANT: Reads WeightSample directly from HealthKitService; never duplicates a weight DB in SwiftData.
-// WHY: Tare writes body mass to Apple Health, and Gram reads it live for unified trend comparison.
+// WHY: Plots intake immediately even before HealthKit weigh-ins arrive, and layers live Tare/Health weight on top.
 
 import BulkheadUI
 import Charts
 import SwiftData
 import SwiftUI
 
-#Preview("Progress / Month") {
-    WeightView(
-        initialRange: .month,
-        initialOverlays: [.trend]
-    )
-    .modelContainer(previewContainer)
-    .environment(previewHealthKitService)
+#Preview {
+    TrendsSheet()
+        .modelContainer(previewContainer)
+        .environment(previewHealthKitService)
 }
 
-struct WeightView: View {
+struct TrendsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(HealthKitService.self) private var healthKit
     @Query(sort: \DailyLog.dateString) private var allLogs: [DailyLog]
     @Query private var goalsArray: [UserGoals]
@@ -27,7 +26,7 @@ struct WeightView: View {
 
     init(
         initialRange: ProgressRange = .month,
-        initialOverlays: Set<ProgressOverlayMetric> = [.trend]
+        initialOverlays: Set<ProgressOverlayMetric> = [.trend, .calories]
     ) {
         _selectedRange = State(initialValue: initialRange)
         _visibleOverlays = State(initialValue: initialOverlays)
@@ -49,6 +48,9 @@ struct WeightView: View {
     private var weightDays: [ProgressChartDay] {
         chartDays.filter { $0.weightKg != nil }
     }
+    private var intakeDays: [ProgressChartDay] {
+        chartDays.filter { ($0.calories ?? 0) > 0 }
+    }
     private var selectedDay: ProgressChartDay? {
         ProgressChartCalculator.nearestDay(to: selectedDate, in: chartDays) ?? chartDays.last
     }
@@ -66,56 +68,70 @@ struct WeightView: View {
     private var visibleNutritionMetrics: [ProgressOverlayMetric] {
         ProgressOverlayMetric.nutritionCases.filter { visibleOverlays.contains($0) }
     }
-    private var latestWeightDay: ProgressChartDay? {
-        weightDays.last
-    }
-    private var latestTrendDay: ProgressChartDay? {
-        weightDays.last { $0.trendWeightKg != nil }
-    }
+    private var latestWeightDay: ProgressChartDay? { weightDays.last }
+    private var latestTrendDay: ProgressChartDay? { weightDays.last { $0.trendWeightKg != nil } }
     private var averageCalories: Double? {
-        let calories = chartDays.compactMap(\.calories)
+        let calories = intakeDays.compactMap(\.calories)
         guard !calories.isEmpty else { return nil }
         return calories.reduce(0, +) / Double(calories.count)
+    }
+    private var averageProtein: Double? {
+        let vals = intakeDays.compactMap(\.proteinPoints)
+        guard !vals.isEmpty else { return nil }
+        return vals.reduce(0, +) / Double(vals.count)
     }
     private var thirtyDayChange: Double? {
         let cutoff = Calendar.current.date(byAdding: .day, value: -30, to: .now) ?? .now
         let recentWeights = allEntries
             .filter { $0.date >= cutoff }
             .sorted { $0.date < $1.date }
-
-        guard
-            let first = recentWeights.first?.weightKg,
-            let last = recentWeights.last?.weightKg
-        else {
-            return nil
-        }
-
+        guard let first = recentWeights.first?.weightKg,
+              let last = recentWeights.last?.weightKg else { return nil }
         return last - first
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    ProgressRangePicker(selection: $selectedRange)
-
-                    if weightDays.isEmpty {
-                        emptyState
-                    } else {
-                        chartCard
-                        compareSection
-                        overviewGrid
+                VStack(alignment: .leading, spacing: 20) {
+                    Picker("Range", selection: $selectedRange) {
+                        ForEach(ProgressRange.allCases) { range in
+                            Text(range.rawValue).tag(range)
+                        }
                     }
+                    .pickerStyle(.segmented)
+
+                    if !weightDays.isEmpty {
+                        weightAndIntakeChartCard
+                        compareSection
+                    } else if !intakeDays.isEmpty {
+                        intakeOnlyChartCard
+                        healthConnectBanner
+                    } else {
+                        emptyState
+                    }
+
+                    overviewGrid
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 16)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 14)
             }
             .refreshable {
                 await healthKit.syncWeightHistory()
             }
-            .background(Color(.secondarySystemGroupedBackground))
-            .navigationTitle("Progress")
-            .navigationBarTitleDisplayMode(.large)
+            .background(
+                (colorScheme == .dark
+                    ? Color(red: 0.04, green: 0.05, blue: 0.08)
+                    : Color(red: 0.95, green: 0.97, blue: 0.99))
+                .ignoresSafeArea()
+            )
+            .navigationTitle("Trends")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
             .task {
                 await healthKit.syncWeightHistory()
             }
@@ -125,66 +141,83 @@ struct WeightView: View {
         }
     }
 
-    private var overviewGrid: some View {
-        LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 12) {
-            ProgressMetricCard(
-                title: "Current",
-                value: latestWeightDay.flatMap { formattedWeight($0.weightKg) } ?? "—",
-                accent: .primary
-            )
-            ProgressMetricCard(
-                title: "Trend",
-                value: latestTrendDay.flatMap { formattedWeight($0.trendWeightKg) } ?? "—",
-                accent: BulkheadPalette.marineBrass
-            )
-            ProgressMetricCard(
-                title: "Avg Intake",
-                value: averageCalories.map { "\($0.formatted(.number.precision(.fractionLength(0)))) kcal" } ?? "—",
-                accent: BulkheadPalette.gaugeEmerald
-            )
-            ProgressMetricCard(
-                title: "30-Day",
-                value: formattedWeightChange(thirtyDayChange),
-                accent: .secondary
-            )
-        }
-    }
+    // MARK: - Intake-Only Chart (shown before HealthKit weight arrives)
 
-    private var compareSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Compare")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+    private var intakeOnlyChartCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Label("Daily Intake", systemImage: "flame.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(BulkheadPalette.gaugeEmerald)
+                Spacer()
+                if let avg = averageCalories {
+                    Text("Avg \(Int(avg.rounded())) kcal")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
 
-            ScrollView(.horizontal) {
-                HStack(spacing: 8) {
-                    ProgressOverlayChip(
-                        title: "Weight",
-                        systemImage: "scalemass.fill",
-                        tint: .blue,
-                        isActive: true,
-                        isInteractive: false
-                    )
-
-                    ForEach(ProgressOverlayMetric.allCases) { metric in
-                        ProgressOverlayChip(
-                            title: metric.shortTitle,
-                            systemImage: metric.systemImage,
-                            tint: metric.tint,
-                            isActive: visibleOverlays.contains(metric),
-                            isInteractive: true
-                        ) {
-                            toggle(metric)
+            Chart {
+                if let targetKcal = goals?.baseTargets.estimatedCalories {
+                    RuleMark(y: .value("Target", targetKcal))
+                        .foregroundStyle(BulkheadPalette.marineBrass.opacity(0.6))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                }
+                ForEach(intakeDays) { day in
+                    if let kcal = day.calories {
+                        BarMark(
+                            x: .value("Date", day.date, unit: .day),
+                            y: .value("Calories", kcal)
+                        )
+                        .foregroundStyle(BulkheadPalette.gaugeEmerald.gradient)
+                        .cornerRadius(6)
+                    }
+                }
+            }
+            .chartXScale(domain: selectedInterval.start...selectedInterval.end)
+            .chartYAxis {
+                AxisMarks(position: .leading) { value in
+                    AxisGridLine().foregroundStyle(.quaternary.opacity(0.3))
+                    AxisValueLabel {
+                        if let v = value.as(Double.self) {
+                            Text("\(Int(v))").foregroundStyle(.secondary)
                         }
                     }
                 }
-                .padding(.vertical, 4)
             }
-            .scrollIndicators(.hidden)
+            .frame(height: 210)
         }
+        .padding(18)
+        .glassEffect(.regular, in: .rect(cornerRadius: 24))
     }
 
-    private var chartCard: some View {
+    private var healthConnectBanner: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "heart.fill")
+                .font(.title3)
+                .foregroundStyle(.red)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Weight Trend via Apple Health")
+                    .font(.subheadline.weight(.semibold))
+                Text("Reads Tare & Health weigh-ins live.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Connect") {
+                Task { await healthKit.requestWeightPermission() }
+            }
+            .buttonStyle(.glassProminent)
+            .tint(BulkheadPalette.gaugeEmerald)
+            .controlSize(.small)
+        }
+        .padding(14)
+        .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 18))
+    }
+
+    // MARK: - Combined Weight + Intake Chart
+
+    private var weightAndIntakeChartCard: some View {
         VStack(alignment: .leading, spacing: 16) {
             Chart {
                 if let visibleTargetWeight {
@@ -260,16 +293,13 @@ struct WeightView: View {
             )
             .chartXAxis {
                 AxisMarks(values: .automatic(desiredCount: selectedRange.axisCount)) { _ in
-                    AxisGridLine()
-                        .foregroundStyle(.quaternary.opacity(0.35))
-                    AxisValueLabel(format: selectedRange.axisLabelStyle)
-                        .foregroundStyle(.secondary)
+                    AxisGridLine().foregroundStyle(.quaternary.opacity(0.35))
+                    AxisValueLabel(format: selectedRange.axisLabelStyle).foregroundStyle(.secondary)
                 }
             }
             .chartYAxis {
                 AxisMarks(position: .leading) { value in
-                    AxisGridLine()
-                        .foregroundStyle(.quaternary.opacity(0.3))
+                    AxisGridLine().foregroundStyle(.quaternary.opacity(0.3))
                     AxisValueLabel {
                         if let measurement = value.as(Double.self) {
                             Text(measurement.formatted(.number.precision(.fractionLength(1))))
@@ -283,11 +313,7 @@ struct WeightView: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
-            .chartPlotStyle { content in
-                content
-                    .background(.clear)
-            }
-            .frame(height: 284)
+            .frame(height: 260)
 
             if let selectedDay {
                 ProgressSelectionCard(
@@ -297,20 +323,74 @@ struct WeightView: View {
                 )
             }
         }
-        .padding(20)
-        .background(Color(.systemBackground), in: .rect(cornerRadius: 28))
+        .padding(18)
+        .glassEffect(.regular, in: .rect(cornerRadius: 24))
+    }
+
+    private var compareSection: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ProgressOverlayChip(
+                    title: "Weight",
+                    systemImage: "scalemass.fill",
+                    tint: PointCategory.protein.color,
+                    isActive: true,
+                    isInteractive: false
+                )
+
+                ForEach(ProgressOverlayMetric.allCases) { metric in
+                    ProgressOverlayChip(
+                        title: metric.shortTitle,
+                        systemImage: metric.systemImage,
+                        tint: metric.tint,
+                        isActive: visibleOverlays.contains(metric),
+                        isInteractive: true
+                    ) {
+                        toggle(metric)
+                    }
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private var overviewGrid: some View {
+        LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 12) {
+            ProgressMetricCard(
+                title: "Weight",
+                value: latestWeightDay.flatMap { formattedWeight($0.weightKg) } ?? "—",
+                accent: PointCategory.protein.color
+            )
+            ProgressMetricCard(
+                title: "10d EMA",
+                value: latestTrendDay.flatMap { formattedWeight($0.trendWeightKg) } ?? "—",
+                accent: BulkheadPalette.marineBrass
+            )
+            ProgressMetricCard(
+                title: "Avg Intake",
+                value: averageCalories.map { "\($0.formatted(.number.precision(.fractionLength(0)))) kcal" } ?? "—",
+                accent: BulkheadPalette.gaugeEmerald
+            )
+            ProgressMetricCard(
+                title: thirtyDayChange != nil ? "30-Day Δ" : "Avg Protein",
+                value: thirtyDayChange != nil
+                    ? formattedWeightChange(thirtyDayChange)
+                    : (averageProtein.map { "\($0.pointString) P" } ?? "—"),
+                accent: .secondary
+            )
+        }
     }
 
     private var emptyState: some View {
         VStack(spacing: 16) {
             ContentUnavailableView(
-                allEntries.isEmpty ? "No weight data yet" : "No weigh-ins in this range",
-                systemImage: "scalemass",
-                description: Text(emptyStateDescription)
+                "No trend data yet",
+                systemImage: "chart.line.uptrend.xyaxis",
+                description: Text("Log points on Today or connect Apple Health to overlay live weight trends.")
             )
-            .padding(.top, 40)
+            .padding(.top, 24)
 
-            if allEntries.isEmpty && healthKit.weightPermissionStatus != .authorized {
+            if healthKit.weightPermissionStatus != .authorized {
                 Button("Connect Apple Health", systemImage: "heart.fill") {
                     Task { await healthKit.requestWeightPermission() }
                 }
@@ -319,14 +399,7 @@ struct WeightView: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.bottom, 24)
-    }
-
-    private var emptyStateDescription: String {
-        if allEntries.isEmpty {
-            return "Gram reads weight live from Apple Health (including weigh-ins logged by Tare) to plot trends alongside your intake."
-        }
-        return "Try a wider range to see your latest Apple Health weigh-ins."
+        .padding(.bottom, 12)
     }
 
     private func toggle(_ metric: ProgressOverlayMetric) {
@@ -357,18 +430,11 @@ struct WeightView: View {
         for day: ProgressChartDay,
         metric: ProgressOverlayMetric
     ) -> Double? {
-        guard
-            let metricValue = day.value(for: metric),
-            let metricDomain = ProgressChartCalculator.overlayDomain(for: metric, days: chartDays)
-        else {
+        guard let metricValue = day.value(for: metric),
+              let metricDomain = ProgressChartCalculator.overlayDomain(for: metric, days: chartDays) else {
             return nil
         }
-
-        return ProgressChartCalculator.project(
-            metricValue,
-            from: metricDomain,
-            into: weightDomain
-        )
+        return ProgressChartCalculator.project(metricValue, from: metricDomain, into: weightDomain)
     }
 
     private var chartSeriesDomain: [String] {
@@ -377,22 +443,20 @@ struct WeightView: View {
 
     private func chartSeriesColor(for series: String) -> Color {
         switch series {
-        case "weight":
-            .blue
-        default:
-            ProgressOverlayMetric(rawValue: series)?.minimalTint ?? .secondary
+        case "weight": PointCategory.protein.color
+        default: ProgressOverlayMetric(rawValue: series)?.minimalTint ?? .secondary
         }
     }
 
     private func chartSeriesStroke(for series: String) -> StrokeStyle {
         switch series {
-        case "weight":
-            StrokeStyle(lineWidth: 3)
-        default:
-            ProgressOverlayMetric(rawValue: series)?.strokeStyle ?? StrokeStyle(lineWidth: 2)
+        case "weight": StrokeStyle(lineWidth: 3)
+        default: ProgressOverlayMetric(rawValue: series)?.strokeStyle ?? StrokeStyle(lineWidth: 2)
         }
     }
 }
+
+// MARK: - Chart Models & Calculator
 
 enum ProgressRange: String, CaseIterable, Identifiable, Sendable {
     case week = "1W"
@@ -422,12 +486,9 @@ enum ProgressRange: String, CaseIterable, Identifiable, Sendable {
 
     var axisLabelStyle: Date.FormatStyle {
         switch self {
-        case .week:
-            .dateTime.weekday(.narrow)
-        case .month, .threeMonths:
-            .dateTime.month(.abbreviated).day()
-        case .year:
-            .dateTime.month(.abbreviated)
+        case .week: .dateTime.weekday(.narrow)
+        case .month, .threeMonths: .dateTime.month(.abbreviated).day()
+        case .year: .dateTime.month(.abbreviated)
         }
     }
 }
@@ -459,7 +520,7 @@ enum ProgressOverlayMetric: String, CaseIterable, Identifiable, Sendable {
 
     var shortTitle: String {
         switch self {
-        case .trend: "Trend"
+        case .trend: "EMA"
         case .calories: "Kcal"
         case .protein: "P"
         case .carb: "C"
@@ -484,7 +545,7 @@ enum ProgressOverlayMetric: String, CaseIterable, Identifiable, Sendable {
     var tint: Color {
         switch self {
         case .trend: BulkheadPalette.marineBrass
-        case .calories: .pink
+        case .calories: BulkheadPalette.gaugeEmerald
         case .protein: PointCategory.protein.color
         case .carb: PointCategory.carb.color
         case .fat: PointCategory.fat.color
@@ -495,23 +556,17 @@ enum ProgressOverlayMetric: String, CaseIterable, Identifiable, Sendable {
 
     var minimalTint: Color {
         switch self {
-        case .trend:
-            BulkheadPalette.marineBrass
-        case .calories:
-            .secondary.opacity(0.8)
-        case .protein, .carb, .fat, .alcohol, .cheat:
-            .secondary.opacity(0.55)
+        case .trend: BulkheadPalette.marineBrass
+        case .calories: BulkheadPalette.gaugeEmerald.opacity(0.85)
+        case .protein, .carb, .fat, .alcohol, .cheat: .secondary.opacity(0.6)
         }
     }
 
     var strokeStyle: StrokeStyle {
         switch self {
-        case .trend:
-            StrokeStyle(lineWidth: 2.5, dash: [6, 4])
-        case .calories:
-            StrokeStyle(lineWidth: 2.5)
-        case .protein, .carb, .fat, .alcohol, .cheat:
-            StrokeStyle(lineWidth: 2, dash: [4, 4])
+        case .trend: StrokeStyle(lineWidth: 2.5, dash: [6, 4])
+        case .calories: StrokeStyle(lineWidth: 2.5)
+        case .protein, .carb, .fat, .alcohol, .cheat: StrokeStyle(lineWidth: 2, dash: [4, 4])
         }
     }
 }
@@ -567,13 +622,8 @@ enum ProgressChartCalculator {
 
         var logsByDay: [String: DailyLog] = [:]
         for log in logs {
-            guard
-                let date = Date.fromISODateString(log.dateString, calendar: calendar),
-                interval.contains(date)
-            else {
-                continue
-            }
-
+            guard let date = Date.fromISODateString(log.dateString, calendar: calendar),
+                  interval.contains(date) else { continue }
             logsByDay[calendar.startOfDay(for: date).isoDateString(calendar: calendar)] = log
         }
 
@@ -581,20 +631,12 @@ enum ProgressChartCalculator {
         for entry in weights where interval.contains(entry.date) {
             let day = calendar.startOfDay(for: entry.date)
             let key = day.isoDateString(calendar: calendar)
-
-            if let existing = latestWeightByDay[key], existing.date >= entry.date {
-                continue
-            }
-
+            if let existing = latestWeightByDay[key], existing.date >= entry.date { continue }
             latestWeightByDay[key] = entry
         }
 
-        let dayOffsets = 0..<range.days
-        let days = dayOffsets.compactMap { offset -> ProgressChartDay? in
-            guard let date = calendar.date(byAdding: .day, value: offset, to: interval.start) else {
-                return nil
-            }
-
+        return (0..<range.days).compactMap { offset -> ProgressChartDay? in
+            guard let date = calendar.date(byAdding: .day, value: offset, to: interval.start) else { return nil }
             let day = calendar.startOfDay(for: date)
             let key = day.isoDateString(calendar: calendar)
             let chartDay = ProgressChartDay(
@@ -602,19 +644,14 @@ enum ProgressChartCalculator {
                 weightSample: latestWeightByDay[key],
                 log: logsByDay[key]
             )
-
             return chartDay.weightSample == nil && chartDay.log == nil ? nil : chartDay
         }
-
-        return days.sorted { $0.date < $1.date }
+        .sorted { $0.date < $1.date }
     }
 
     static func nearestDay(to selectedDate: Date?, in days: [ProgressChartDay]) -> ProgressChartDay? {
         guard let selectedDate else { return nil }
-
-        return days.min {
-            abs($0.date.timeIntervalSince(selectedDate)) < abs($1.date.timeIntervalSince(selectedDate))
-        }
+        return days.min { abs($0.date.timeIntervalSince(selectedDate)) < abs($1.date.timeIntervalSince(selectedDate)) }
     }
 
     static func overlayDomain(
@@ -623,12 +660,10 @@ enum ProgressChartCalculator {
     ) -> ClosedRange<Double>? {
         let values = days.compactMap { $0.value(for: metric) }
         guard let minimum = values.min(), let maximum = values.max() else { return nil }
-
         if minimum == maximum {
             let padding = max(abs(minimum) * 0.1, 1)
             return (minimum - padding)...(maximum + padding)
         }
-
         return minimum...maximum
     }
 
@@ -640,15 +675,12 @@ enum ProgressChartCalculator {
             [
                 day.weightKg.map { displayWeight($0, useImperial: useImperial) },
                 day.trendWeightKg.map { displayWeight($0, useImperial: useImperial) }
-            ]
-            .compactMap { $0 }
+            ].compactMap { $0 }
         }
-
         guard let minimum = displayedWeights.min(), let maximum = displayedWeights.max() else {
             let baseline = useImperial ? 176.0 : 80.0
             return (baseline - 1)...(baseline + 1)
         }
-
         let spread = maximum - minimum
         let padding = max(spread * 0.2, useImperial ? 0.6 : 0.3)
         return (minimum - padding)...(maximum + padding)
@@ -661,31 +693,15 @@ enum ProgressChartCalculator {
     ) -> Double {
         let sourceSpan = sourceDomain.upperBound - sourceDomain.lowerBound
         let targetSpan = targetDomain.upperBound - targetDomain.lowerBound
-
         guard sourceSpan > 0, targetSpan > 0 else {
             return (targetDomain.lowerBound + targetDomain.upperBound) / 2
         }
-
         let normalizedValue = (value - sourceDomain.lowerBound) / sourceSpan
         return targetDomain.lowerBound + (normalizedValue * targetSpan)
     }
 
     private static func displayWeight(_ kg: Double, useImperial: Bool) -> Double {
         useImperial ? UnitConversion.kgToLbs(kg) : kg
-    }
-}
-
-private struct ProgressRangePicker: View {
-    @Binding var selection: ProgressRange
-
-    var body: some View {
-        Picker("Range", selection: $selection) {
-            ForEach(ProgressRange.allCases) { range in
-                Text(range.rawValue)
-                    .tag(range)
-            }
-        }
-        .pickerStyle(.segmented)
     }
 }
 
@@ -700,10 +716,8 @@ private struct ProgressOverlayChip: View {
     var body: some View {
         Group {
             if let action, isInteractive {
-                Button(action: action) {
-                    content
-                }
-                .buttonStyle(.plain)
+                Button(action: action) { content }
+                    .buttonStyle(.plain)
             } else {
                 content
             }
@@ -712,9 +726,9 @@ private struct ProgressOverlayChip: View {
 
     private var content: some View {
         Label(title, systemImage: systemImage)
-            .font(.footnote)
+            .font(.footnote.weight(.medium))
             .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.vertical, 7)
             .foregroundStyle(isActive ? tint : .secondary)
             .background(Color(.tertiarySystemFill), in: .capsule)
             .overlay {
@@ -730,25 +744,19 @@ private struct ProgressMetricCard: View {
     let accent: Color
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             Text(title)
-                .font(.footnote)
+                .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
             Text(value)
                 .font(.headline.monospacedDigit())
                 .foregroundStyle(accent)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(
-                    Color(.tertiarySystemFill).opacity(0.75),
-                    in: .rect(cornerRadius: 14)
-                )
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(Color(.systemBackground), in: .rect(cornerRadius: BulkheadMetrics.cardCornerRadius))
+        .padding(14)
+        .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: BulkheadMetrics.cardCornerRadius))
     }
 }
 
@@ -762,21 +770,21 @@ private struct ProgressSelectionCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             Text(day.date, format: .dateTime.weekday(.abbreviated).month(.abbreviated).day())
-                .font(.subheadline)
+                .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
 
-            LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 12) {
+            LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 10) {
                 ProgressSelectionValue(
                     title: "Weight",
                     value: day.weightKg.map { UnitConversion.weightDisplay($0, imperial: useImperial) } ?? "—",
-                    tint: .blue
+                    tint: PointCategory.protein.color
                 )
 
                 if visibleOverlays.contains(.trend) {
                     ProgressSelectionValue(
-                        title: "Trend",
+                        title: "EMA",
                         value: day.trendWeightKg.map { UnitConversion.weightDisplay($0, imperial: useImperial) } ?? "—",
                         tint: BulkheadPalette.marineBrass
                     )
@@ -791,26 +799,19 @@ private struct ProgressSelectionCard: View {
                 }
             }
         }
-        .padding(16)
-        .background(Color(.tertiarySystemFill).opacity(0.55), in: .rect(cornerRadius: 18))
+        .padding(14)
+        .background(Color(.tertiarySystemFill).opacity(0.55), in: .rect(cornerRadius: 16))
     }
 
     private func formattedValue(for metric: ProgressOverlayMetric) -> String {
         switch metric {
-        case .trend:
-            day.trendWeightKg.map { UnitConversion.weightDisplay($0, imperial: useImperial) } ?? "—"
-        case .calories:
-            day.calories.map { "\($0.formatted(.number.precision(.fractionLength(0)))) kcal" } ?? "—"
-        case .protein:
-            day.proteinPoints.map { "\($0.pointString) pts" } ?? "—"
-        case .carb:
-            day.carbPoints.map { "\($0.pointString) pts" } ?? "—"
-        case .fat:
-            day.fatPoints.map { "\($0.pointString) pts" } ?? "—"
-        case .alcohol:
-            day.alcoholPoints.map { "\($0.pointString) pts" } ?? "—"
-        case .cheat:
-            day.cheatPoints.map { "\($0.pointString) pts" } ?? "—"
+        case .trend: day.trendWeightKg.map { UnitConversion.weightDisplay($0, imperial: useImperial) } ?? "—"
+        case .calories: day.calories.map { "\($0.formatted(.number.precision(.fractionLength(0)))) kcal" } ?? "—"
+        case .protein: day.proteinPoints.map { "\($0.pointString) pts" } ?? "—"
+        case .carb: day.carbPoints.map { "\($0.pointString) pts" } ?? "—"
+        case .fat: day.fatPoints.map { "\($0.pointString) pts" } ?? "—"
+        case .alcohol: day.alcoholPoints.map { "\($0.pointString) pts" } ?? "—"
+        case .cheat: day.cheatPoints.map { "\($0.pointString) pts" } ?? "—"
         }
     }
 }
@@ -821,12 +822,12 @@ private struct ProgressSelectionValue: View {
     let tint: Color
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 2) {
             Text(title)
-                .font(.footnote)
+                .font(.caption2)
                 .foregroundStyle(.secondary)
             Text(value)
-                .font(.subheadline)
+                .font(.subheadline.weight(.semibold).monospacedDigit())
                 .foregroundStyle(tint)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
