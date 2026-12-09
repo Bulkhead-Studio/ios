@@ -1,6 +1,7 @@
 // swift-tools-version: 6.0
-// MessanenCore: pure-Swift, zero-dependency SMS normalization, rule evaluation,
-// hashed n-gram linear classifier, and Gemini prompt distiller.
+// MessanenCore: pure-Swift, zero-network SMS normalization, rule evaluation, and
+// hashed n-gram linear classifier. MessanenAI: on-device Apple Intelligence (FoundationModels)
+// bridge shared between the main iOS app and messanen-eval (never linked by MessanenFilter).
 
 import PackageDescription
 
@@ -12,21 +13,27 @@ let package = Package(
     ],
     products: [
         .library(name: "MessanenCore", targets: ["MessanenCore"]),
-        .executable(name: "messanen-distill", targets: ["MessanenDistillCLI"]),
+        .library(name: "MessanenAI", targets: ["MessanenAI"]),
+        .executable(name: "messanen-eval", targets: ["MessanenEvalCLI"]),
     ],
     targets: [
         .target(
             name: "MessanenCore",
             path: "Sources/MessanenCore"
         ),
-        .executableTarget(
-            name: "MessanenDistillCLI",
+        .target(
+            name: "MessanenAI",
             dependencies: ["MessanenCore"],
-            path: "Sources/MessanenDistillCLI"
+            path: "Sources/MessanenAI"
+        ),
+        .executableTarget(
+            name: "MessanenEvalCLI",
+            dependencies: ["MessanenCore", "MessanenAI"],
+            path: "Sources/MessanenEvalCLI"
         ),
         .testTarget(
             name: "MessanenCoreTests",
-            dependencies: ["MessanenCore"],
+            dependencies: ["MessanenCore", "MessanenAI"],
             path: "Tests/MessanenCoreTests"
         ),
     ]

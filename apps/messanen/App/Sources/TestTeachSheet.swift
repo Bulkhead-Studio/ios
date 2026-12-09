@@ -107,7 +107,7 @@ struct TestTeachSheet: View {
                         LabeledContent("Reason", value: d.reason)
                         LabeledContent("Spam Score", value: String(format: "%.0f%%", d.spamProbability * 100))
 
-                        Toggle("Also pin sender override", isOn: $pinSender)
+                        Toggle("Also block/pin sender", isOn: $pinSender)
 
                         let flipTo: FilterAction = (d.action == .junk) ? .allow : .junk
                         Button {
@@ -121,8 +121,8 @@ struct TestTeachSheet: View {
                             runEval()
                         } label: {
                             Label(
-                                flipTo == .allow ? "Wrong -> Teach Allow" : "Wrong -> Teach Spam",
-                                systemImage: flipTo == .allow ? "checkmark.circle" : "xmark.octagon"
+                                flipTo == .allow ? "Not Spam · Rescue to Inbox" : "Flag as Spam",
+                                systemImage: flipTo == .allow ? "checkmark.circle" : "hand.raised.fill"
                             )
                             .frame(maxWidth: .infinity)
                         }

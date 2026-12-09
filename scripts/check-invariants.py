@@ -104,6 +104,32 @@ def check_makefile_fail_closed(root: Path) -> tuple[str, str]:
     return "pass", "Makefile fail-closed"
 
 
+def check_messanen_zero_network(root: Path) -> tuple[str, str]:
+    messanen_dir = root / "apps" / "messanen"
+    if not messanen_dir.is_dir():
+        return "pass", "no apps/messanen"
+    forbidden = re.compile(r"\b(URLSession|AuthenticationServices|import\s+Network)\b")
+    hits: list[str] = []
+    swift_count = 0
+    for rel in git_tracked_files(root):
+        if not rel.startswith("apps/messanen/") or not rel.endswith(".swift"):
+            continue
+        p = root / rel
+        if not p.is_file() or p.is_symlink():
+            continue
+        swift_count += 1
+        for idx, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            stripped = line.lstrip()
+            if stripped.startswith("//") or stripped.startswith("*"):
+                continue
+            m = forbidden.search(line)
+            if m:
+                hits.append(f"{rel}:{idx} ({m.group(1)})")
+    if hits:
+        return "fail", f"Messanen must stay 100% zero-network; found {', '.join(hits[:5])} -> remove network/OAuth code and use on-device MessanenAI/MessanenCore"
+    return "pass", f"apps/messanen zero-network ok ({swift_count} .swift files)"
+
+
 def selftest_controls(root: Path) -> tuple[str, str]:
     errors: list[str] = []
     # 1. Verify bundled check-docs & check-private negative controls
@@ -113,7 +139,7 @@ def selftest_controls(root: Path) -> tuple[str, str]:
             r = run_cmd(["bash", str(gate), "--self-test"])
             if r.returncode != 0:
                 errors.append(f"{name} --self-test failed: {(r.stderr or r.stdout).strip()}")
-    # 2. Verify syntax & Makefile checks catch synthetic defects
+    # 2. Verify syntax, Makefile & Messanen zero-network checks catch synthetic defects
     with tempfile.TemporaryDirectory() as td:
         p = Path(td)
         (p / "bad.py").write_text("def broken(:\n    pass\n", encoding="utf-8")
@@ -124,9 +150,15 @@ def selftest_controls(root: Path) -> tuple[str, str]:
         st_mk, _ = check_makefile_fail_closed(p)
         if st_mk != "fail":
             errors.append("check_makefile_fail_closed missed silent Skipping")
+        bad_swift = p / "apps" / "messanen" / "App" / "BadNet.swift"
+        bad_swift.parent.mkdir(parents=True, exist_ok=True)
+        bad_swift.write_text("import Foundation\nlet s = URLSession.shared\n", encoding="utf-8")
+        st_net, _ = check_messanen_zero_network(p)
+        if st_net != "fail":
+            errors.append("check_messanen_zero_network missed URLSession.shared")
     if errors:
         return "fail", "; ".join(errors)
-    return "pass", "self-tests ok (docs, private, syntax, makefile negative controls)"
+    return "pass", "self-tests ok (docs, private, syntax, makefile, messanen-zero-network negative controls)"
 
 
 def main() -> int:
@@ -143,6 +175,7 @@ def main() -> int:
         ("check-docs", check_docs),
         ("check-private", check_private),
         ("makefile-fail-closed", check_makefile_fail_closed),
+        ("messanen-zero-network", check_messanen_zero_network),
     ]
     if args.self_test:
         suite.append(("self-test:controls", selftest_controls))

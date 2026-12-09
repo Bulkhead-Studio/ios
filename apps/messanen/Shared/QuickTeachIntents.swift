@@ -14,7 +14,7 @@ struct TeachClipboardAsSpamIntent: AppIntent {
     )
     static let openAppWhenRun: Bool = false
 
-    @Parameter(title: "Also Always Block Sender", default: false)
+    @Parameter(title: "Also Always Block Sender", default: true)
     var pinSender: Bool
 
     @MainActor

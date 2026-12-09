@@ -17,10 +17,11 @@ public struct FilterEvaluator: Sendable {
     private let compiledBlockSet: Set<String>
     private let compiledRules: [CompiledRule]
 
-    public init(pack: CompiledPack) {
+    public init(pack: CompiledPack, pendingBlockedSenders: [String] = []) {
         self.pack = pack
         self.userAllowedSet = Set(pack.userAllowedSenders.map(TextNormalizer.normalizeSender).filter { !$0.isEmpty })
-        self.userBlockedSet = Set(pack.userBlockedSenders.map(TextNormalizer.normalizeSender).filter { !$0.isEmpty })
+        let allBlocked = pack.userBlockedSenders + pendingBlockedSenders
+        self.userBlockedSet = Set(allBlocked.map(TextNormalizer.normalizeSender).filter { !$0.isEmpty })
         self.compiledAllowSet = Set(pack.compiledAllowSenders.map(TextNormalizer.normalizeSender).filter { !$0.isEmpty })
         self.compiledBlockSet = Set(pack.compiledBlockSenders.map(TextNormalizer.normalizeSender).filter { !$0.isEmpty })
 
@@ -66,7 +67,7 @@ public struct FilterEvaluator: Sendable {
             return finish(.allow, prob: 0.02, reason: "2FA / OTP safety lock")
         }
 
-        // 3. Gemini-compiled exact sender allow/block lists.
+        // 3. Compiled exact sender allow/block lists.
         if compiledBlockSet.contains(signals.normalizedSender) || compiledBlockSet.contains(signals.deLeetedSender) {
             return finish(.junk, prob: 0.96, reason: "Compiled spam sender: \(message.sender)")
         }
@@ -161,6 +162,92 @@ public enum FeedbackEngine {
             updated.feedbackRecords.removeFirst(updated.feedbackRecords.count - 250)
         }
 
+        updated.classifier = retrainClassifier(for: updated)
+        updated.compiledAt = Date()
+        return updated
+    }
+
+    public static func blockSender(_ rawSender: String, in pack: CompiledPack) -> CompiledPack {
+        let trimmed = rawSender.trimmingCharacters(in: .whitespacesAndNewlines)
+        let norm = TextNormalizer.normalizeSender(trimmed)
+        guard !norm.isEmpty else { return pack }
+        var updated = pack
+        updated.userAllowedSenders.removeAll { TextNormalizer.normalizeSender($0) == norm }
+        updated.userBlockedSenders.removeAll { TextNormalizer.normalizeSender($0) == norm }
+        updated.userBlockedSenders.append(trimmed)
+        updated.compiledAt = Date()
+        return updated
+    }
+
+    public static func unblockSender(_ rawSender: String, in pack: CompiledPack) -> CompiledPack {
+        let norm = TextNormalizer.normalizeSender(rawSender)
+        guard !norm.isEmpty else { return pack }
+        var updated = pack
+        updated.userBlockedSenders.removeAll { TextNormalizer.normalizeSender($0) == norm }
+        updated.compiledBlockSenders.removeAll { TextNormalizer.normalizeSender($0) == norm }
+        updated.compiledAt = Date()
+        return updated
+    }
+
+    public static func allowSender(_ rawSender: String, in pack: CompiledPack) -> CompiledPack {
+        let trimmed = rawSender.trimmingCharacters(in: .whitespacesAndNewlines)
+        let norm = TextNormalizer.normalizeSender(trimmed)
+        guard !norm.isEmpty else { return pack }
+        var updated = pack
+        updated.userBlockedSenders.removeAll { TextNormalizer.normalizeSender($0) == norm }
+        updated.compiledBlockSenders.removeAll { TextNormalizer.normalizeSender($0) == norm }
+        updated.userAllowedSenders.removeAll { TextNormalizer.normalizeSender($0) == norm }
+        updated.userAllowedSenders.append(trimmed)
+        updated.compiledAt = Date()
+        return updated
+    }
+
+    public static func removeAllowedSender(_ rawSender: String, in pack: CompiledPack) -> CompiledPack {
+        let norm = TextNormalizer.normalizeSender(rawSender)
+        guard !norm.isEmpty else { return pack }
+        var updated = pack
+        updated.userAllowedSenders.removeAll { TextNormalizer.normalizeSender($0) == norm }
+        updated.compiledAt = Date()
+        return updated
+    }
+
+    /// Merges a batch of queued reports (e.g. drained from MessanenReporter's shared Keychain queue)
+    /// and retrains the pure-Swift classifier once.
+    public static func applyPendingReports(
+        _ reports: [PendingReport],
+        to pack: CompiledPack
+    ) -> CompiledPack {
+        guard !reports.isEmpty else { return pack }
+        var updated = pack
+        for report in reports {
+            let normSender = TextNormalizer.normalizeSender(report.sender)
+            let trimmedSender = report.sender.trimmingCharacters(in: .whitespacesAndNewlines)
+            if report.blockSender && !normSender.isEmpty {
+                updated.userAllowedSenders.removeAll { TextNormalizer.normalizeSender($0) == normSender }
+                updated.userBlockedSenders.removeAll { TextNormalizer.normalizeSender($0) == normSender }
+                updated.userBlockedSenders.append(trimmedSender)
+            }
+            let trimmedBody = report.body.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedBody.isEmpty || !normSender.isEmpty {
+                let normBody = TextNormalizer.clean(trimmedBody)
+                updated.feedbackRecords.removeAll {
+                    TextNormalizer.normalizeSender($0.sender) == normSender && TextNormalizer.clean($0.body) == normBody
+                }
+                updated.feedbackRecords.append(
+                    FeedbackRecord(
+                        id: report.id,
+                        createdAt: report.createdAt,
+                        sender: trimmedSender,
+                        body: trimmedBody,
+                        desiredAction: .junk,
+                        pinSender: report.blockSender && !normSender.isEmpty
+                    )
+                )
+            }
+        }
+        if updated.feedbackRecords.count > 250 {
+            updated.feedbackRecords.removeFirst(updated.feedbackRecords.count - 250)
+        }
         updated.classifier = retrainClassifier(for: updated)
         updated.compiledAt = Date()
         return updated

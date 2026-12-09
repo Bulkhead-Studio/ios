@@ -1,6 +1,5 @@
 // Built-in bilingual (Hebrew + English) starter policy & baseline trained pack.
-// Ensures Messanen filters accurately out of the box on first launch before the user
-// even enters a Gemini API key, and serves as the default prompt template.
+// Ensures Messanen filters accurately out of the box on first launch with zero configuration.
 
 import Foundation
 
@@ -19,6 +18,16 @@ public enum StarterPack {
     - Parking confirmations (Cello, Pango), banking/credit-card alerts, travel/flight updates, and carrier roaming notices
     """
 
+    public static let defaultPolicyMarkdown = """
+    ### Blocking
+    - **Politics & elections** — campaigns, voter blasts, petitions
+    - **Loans & tax refunds** — instant credit, debt & tax-refund promos
+    - **Retail & club promos** — sales, discounts, gambling, crypto
+    - **Phishing links** — fake customs fees & suspicious shorteners
+
+    *2FA verification codes, clinics, deliveries, parking, and banking alerts stay protected automatically.*
+    """
+
     public static func makeDefault(gateMode: GateMode = .standard) -> CompiledPack {
         let examples = baselineExamples()
         let classifier = HashedLinearTrainer.train(examples: examples)
@@ -26,6 +35,7 @@ public enum StarterPack {
         return CompiledPack(
             compiledAt: Date(),
             sourcePrompt: defaultPrompt,
+            policyMarkdown: defaultPolicyMarkdown,
             modelID: "starter-bilingual-v1",
             gateMode: gateMode,
             protectOTPs: true,
@@ -75,35 +85,35 @@ public enum StarterPack {
             ),
             PatternRule(
                 id: "junk-loans",
-                label: "Loan spam",
+                label: "Loans",
                 pattern: #"(?:הלווא[הת] (?:סוף שנה|מיידית|לכל מטרה|בריבית)|הכסף בחשבון תוך יום|instant loan approved)"#,
                 action: .junk,
                 subAction: .promotionalOffers
             ),
             PatternRule(
                 id: "junk-tax-refund",
-                label: "Tax refund spam",
+                label: "Tax refunds",
                 pattern: #"(?:החזר[י]? מס|בדיקת זכאות להחזר|ehzreym|tax refund eligible)"#,
                 action: .junk,
                 subAction: .promotionalOffers
             ),
             PatternRule(
                 id: "junk-political",
-                label: "Political campaign",
+                label: "Politics",
                 pattern: #"(?:לספירת קולות בקלפיות|גוש השינוי|מפלגה|לבוא להצביע|קלפיות|זאת אזעקת אמת|לתמיכה\s+(?:השב|השיבו|שלח)|קבינט המלחמה|campaign donate|vote for)"#,
                 action: .junk,
                 subAction: .promotionalOthers
             ),
             PatternRule(
                 id: "junk-bulk-optout",
-                label: "Bulk opt-out blast",
+                label: "Bulk opt-out",
                 pattern: #"(?:להסרה\s*(?:השב|השיבו|שלח|שלחו|לחץ|לחצו|הקש|הקישו|מרשימת|:)|reply\s+stop\b|text\s+stop\b|stop\s+to\s+(?:end|opt[- ]?out))"#,
                 action: .junk,
                 subAction: .promotionalOthers
             ),
             PatternRule(
                 id: "junk-promo-discount",
-                label: "Retail promotion",
+                label: "Retail promos",
                 pattern: #"(?:\d+%\s*הנחה|כפל מבצעים|בלאק פריידי|קופון הנחה|\d+%\s*off\b.*(?:shop|sale|stop))"#,
                 action: .junk,
                 subAction: .promotionalCoupons

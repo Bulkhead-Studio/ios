@@ -4,9 +4,7 @@
 
 MESSANEN_BUNDLE_ID_PREFIX = $(BULKHEAD_BUNDLE_ID_PREFIX).messanen
 MESSANEN_APP_GROUP = group.$(MESSANEN_BUNDLE_ID_PREFIX)
-MESSANEN_DEV_GEMINI_API_KEY =
 
 // Re-include root LocalSigning.xcconfig last so local developer overrides
-// (BULKHEAD_BUNDLE_ID_PREFIX, MESSANEN_BUNDLE_ID_PREFIX, MESSANEN_DEV_GEMINI_API_KEY[config=Debug])
-// always win over defaults.
+// (BULKHEAD_BUNDLE_ID_PREFIX, MESSANEN_BUNDLE_ID_PREFIX) always win over defaults.
 #include? "../../../Config/LocalSigning.xcconfig"

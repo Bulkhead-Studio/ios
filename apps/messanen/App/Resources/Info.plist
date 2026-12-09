@@ -24,8 +24,6 @@
     <true/>
     <key>MessanenAppGroup</key>
     <string>$(MESSANEN_APP_GROUP)</string>
-    <key>MessanenDevGeminiAPIKey</key>
-    <string>$(MESSANEN_DEV_GEMINI_API_KEY)</string>
     <key>UIApplicationSceneManifest</key>
     <dict>
         <key>UIApplicationSupportsMultipleScenes</key>

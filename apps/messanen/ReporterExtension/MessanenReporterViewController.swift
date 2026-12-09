@@ -1,7 +1,8 @@
 // Native Messages.app "Report Messages" UI extension (IdentityLookupUI).
-// Opens right inside Messages.app with the exact sender ID and full SMS text (zero Copy/Paste),
-// saves user corrections to the shared App Group, retrains the pure-Swift classifier in <50 ms,
-// and returns .none so iOS NEVER transmits any SMS or network report (0 data collection).
+// Single-purpose, sender-first Spam reporter: enqueues the flagged sender + SMS into
+// Messanen's shared Keychain Access Group (MessanenFilter honors it immediately on the
+// next SMS; the main app drains it into CompiledPack + Policy Chat), and returns .none
+// so iOS NEVER transmits any outbound SMS or network report.
 
 import BulkheadUI
 import IdentityLookup
@@ -14,71 +15,66 @@ import UIKit
 @MainActor
 @Observable
 private final class ReporterModel {
-    var messages: [SMSMessage] = []
-    var pinSender: Bool = true
-    var currentDecision: FilterDecision?
-    var savedVerdict: FilterAction?
+    var sender: String = ""
+    var previewBody: String = ""
+    var hasPayload: Bool = false
+    var blockSender: Bool = true
+    var didSave: Bool = false
     var errorText: String?
-
-    var primaryMessage: SMSMessage {
-        messages.last ?? SMSMessage(sender: "", body: "")
-    }
-
-    var combinedBody: String {
-        messages.map(\.body).filter { !$0.isEmpty }.joined(separator: "\n")
-    }
 
     func load(from request: ILClassificationRequest) {
         errorText = nil
-        savedVerdict = nil
+        didSave = false
 
         if let msgRequest = request as? ILMessageClassificationRequest {
-            messages = msgRequest.messageCommunications.compactMap { comm in
-                let sender = comm.sender ?? ""
-                let body = comm.messageBody ?? ""
-                guard !sender.isEmpty || !body.isEmpty else { return nil }
-                return SMSMessage(sender: sender, body: body)
+            let valid = msgRequest.messageCommunications.compactMap { comm -> SMSMessage? in
+                let s = (comm.sender ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let b = (comm.messageBody ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !s.isEmpty || !b.isEmpty else { return nil }
+                return SMSMessage(sender: s, body: b)
+            }
+            if let latest = valid.last {
+                sender = latest.sender
+                previewBody = valid.map(\.body).filter { !$0.isEmpty }.joined(separator: "\n")
+                hasPayload = true
+            } else {
+                sender = ""
+                previewBody = ""
+                hasPayload = false
             }
         } else if let callRequest = request as? ILCallClassificationRequest {
-            messages = callRequest.callCommunications.compactMap { comm in
-                let sender = comm.sender ?? ""
-                guard !sender.isEmpty else { return nil }
-                return SMSMessage(sender: sender, body: "(Reported call from \(sender))")
+            if let latest = callRequest.callCommunications.last,
+               let s = latest.sender?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !s.isEmpty
+            {
+                sender = s
+                previewBody = ""
+                hasPayload = true
+            } else {
+                sender = ""
+                previewBody = ""
+                hasPayload = false
             }
         } else {
-            messages = []
+            sender = ""
+            previewBody = ""
+            hasPayload = false
         }
-        evaluateCurrent()
     }
 
-    func evaluateCurrent() {
-        guard !messages.isEmpty else {
-            currentDecision = nil
-            return
-        }
-        let pack = SharedPackStore.loadReadOnly(appGroupID: AppConfig.appGroupID)
-        let msg = SMSMessage(sender: primaryMessage.sender, body: combinedBody)
-        currentDecision = FilterEvaluator(pack: pack).evaluate(msg)
-    }
-
-    func teach(desiredAction: FilterAction) {
+    func reportSpam() {
+        guard hasPayload else { return }
         errorText = nil
-        var pack = SharedPackStore.loadReadOnly(appGroupID: AppConfig.appGroupID)
-        for msg in messages {
-            let record = FeedbackRecord(
-                sender: msg.sender,
-                body: msg.body,
-                desiredAction: desiredAction,
-                pinSender: pinSender && !msg.sender.isEmpty
-            )
-            pack = FeedbackEngine.applyFeedback(record, to: pack)
-        }
+        let report = PendingReport(
+            sender: sender,
+            body: previewBody,
+            blockSender: blockSender && !sender.isEmpty
+        )
         do {
-            try SharedPackStore.save(pack, appGroupID: AppConfig.appGroupID)
-            savedVerdict = desiredAction
-            evaluateCurrent()
+            try SharedReportQueue.shared.enqueue(report)
+            didSave = true
         } catch {
-            errorText = "App Group write blocked: \(error.localizedDescription)"
+            errorText = error.localizedDescription
         }
     }
 }
@@ -91,7 +87,6 @@ final class MessanenReporterViewController: ILClassificationUIExtensionViewContr
 
     override func prepare(for classificationRequest: ILClassificationRequest) {
         // INVARIANT: iOS may invoke prepare(for:) either before OR after viewDidLoad().
-        // Updating the @Observable model ensures SwiftUI refreshes regardless of lifecycle order.
         model.load(from: classificationRequest)
     }
 
@@ -122,13 +117,16 @@ final class MessanenReporterViewController: ILClassificationUIExtensionViewContr
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        extensionContext.isReadyForClassificationResponse = true
+        extensionContext.isReadyForClassificationResponse = model.hasPayload
     }
 
     override func classificationResponse(for request: ILClassificationRequest) -> ILClassificationResponse {
+        // If the user tapped the top-right checkmark directly, save in 1 tap.
+        if !model.didSave && model.hasPayload {
+            model.reportSpam()
+        }
         // Always return .none so iOS sends ZERO outbound SMS or network reports.
-        // Local learning was already persisted atomically to the shared App Group.
-        ILClassificationResponse(action: .none)
+        return ILClassificationResponse(action: .none)
     }
 }
 
@@ -141,32 +139,40 @@ private struct ReporterSheetView: View {
             VStack(alignment: .leading, spacing: 16) {
                 header
 
-                if model.messages.isEmpty {
+                if !model.hasPayload {
                     ContentUnavailableView(
-                        "No SMS Selected",
-                        systemImage: "message.badge.waveform",
-                        description: Text("Select an SMS in Messages to teach Messanen.")
+                        "No Message Selected",
+                        systemImage: "hand.raised.slash",
+                        description: Text("Select an unknown SMS in Messages to flag it in Messanen.")
                     )
                 } else {
-                    messagePreviewCard
-                    verdictCard
-                    teachActions
+                    senderCard
+                    if !model.sender.isEmpty {
+                        blockSenderToggle
+                    }
+                    flagButton
                 }
 
                 if let errorText = model.errorText {
                     Label(errorText, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption)
+                        .font(.caption.weight(.medium))
                         .foregroundStyle(.red)
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            Color.red.opacity(0.12),
+                            in: RoundedRectangle(cornerRadius: BulkheadMetrics.compactPadding, style: .continuous)
+                        )
                 }
 
-                if let saved = model.savedVerdict {
+                if model.didSave {
                     HStack(spacing: 8) {
                         Image(systemName: "checkmark.circle.fill")
                             .foregroundStyle(BulkheadPalette.gaugeEmerald)
                         Text(
-                            saved == .junk
-                                ? "Learned as Spam · tap checkmark above"
-                                : "Learned as Allow · tap checkmark above"
+                            model.blockSender && !model.sender.isEmpty
+                                ? "Blocked \(model.sender) · tap checkmark to close"
+                                : "Flagged as Spam · tap checkmark to close"
                         )
                         .font(.subheadline.weight(.semibold))
                     }
@@ -181,48 +187,47 @@ private struct ReporterSheetView: View {
             .padding(16)
         }
         .onAppear {
-            model.evaluateCurrent()
-            onReadyChanged(true)
+            onReadyChanged(model.hasPayload)
         }
-        .sensoryFeedback(.success, trigger: model.savedVerdict)
+        .onChange(of: model.hasPayload) { _, hasPayload in
+            onReadyChanged(hasPayload)
+        }
+        .sensoryFeedback(.success, trigger: model.didSave)
     }
 
     private var header: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Teach Messanen")
+                Text("Flag as Spam")
                     .font(.title3.weight(.bold))
                 Text("On-device · 0 data sent")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            Image(systemName: "line.3.horizontal.decrease.circle.fill")
+            Image(systemName: "shield.lefthalf.filled")
                 .font(.title2)
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(.red)
         }
     }
 
-    private var messagePreviewCard: some View {
+    private var senderCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Label(
-                    model.primaryMessage.sender.isEmpty ? "Unknown Sender" : model.primaryMessage.sender,
-                    systemImage: "person.crop.circle"
-                )
-                .font(.subheadline.weight(.semibold))
-                Spacer()
-                if model.messages.count > 1 {
-                    Text("\(model.messages.count) msgs")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
+            HStack(spacing: 8) {
+                Image(systemName: "person.crop.circle.badge.xmark")
+                    .font(.headline)
+                    .foregroundStyle(.red)
+                Text(model.sender.isEmpty ? "Unknown Sender" : model.sender)
+                    .font(.headline)
+                    .lineLimit(1)
             }
 
-            Text(model.combinedBody)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .lineLimit(6)
+            if !model.previewBody.isEmpty {
+                Text(model.previewBody)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(4)
+            }
         }
         .padding(BulkheadMetrics.compactPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -232,72 +237,42 @@ private struct ReporterSheetView: View {
         )
     }
 
-    @ViewBuilder
-    private var verdictCard: some View {
-        if let d = model.currentDecision {
-            HStack {
-                Label(
-                    d.action == .junk ? "Currently: Spam" : "Currently: Allow",
-                    systemImage: d.action == .junk ? "hand.raised.fill" : "checkmark.shield.fill"
-                )
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(d.action == .junk ? .red : BulkheadPalette.gaugeEmerald)
-
-                Spacer()
-
-                Text(String(format: "%.0f%% · %.1f ms", d.spamProbability * 100, d.latencyMs))
-                    .font(.caption.monospacedDigit())
+    private var blockSenderToggle: some View {
+        Toggle(isOn: $model.blockSender) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Block sender \(model.sender)")
+                    .font(.subheadline.weight(.medium))
+                Text("Silence all future SMS from this sender")
+                    .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, BulkheadMetrics.compactPadding)
-            .padding(.vertical, 10)
-            .background(
-                Color(.secondarySystemGroupedBackground),
-                in: RoundedRectangle(cornerRadius: BulkheadMetrics.compactPadding, style: .continuous)
-            )
         }
+        .tint(.red)
+        .padding(.horizontal, BulkheadMetrics.compactPadding)
+        .padding(.vertical, 10)
+        .background(
+            Color(.secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: BulkheadMetrics.compactPadding, style: .continuous)
+        )
     }
 
-    private var teachActions: some View {
-        VStack(spacing: BulkheadMetrics.glassGroupSpacing) {
-            if !model.primaryMessage.sender.isEmpty {
-                Toggle("Always pin sender (\(model.primaryMessage.sender))", isOn: $model.pinSender)
-                    .font(.subheadline)
-                    .padding(.horizontal, BulkheadMetrics.compactPadding)
-                    .padding(.vertical, 10)
-                    .background(
-                        Color(.secondarySystemGroupedBackground),
-                        in: RoundedRectangle(cornerRadius: BulkheadMetrics.compactPadding, style: .continuous)
-                    )
+    private var flagButton: some View {
+        GlassEffectContainer {
+            Button {
+                model.reportSpam()
+                onReadyChanged(true)
+            } label: {
+                Label(
+                    model.didSave ? "Flagged as Spam" : "Block & Flag as Spam",
+                    systemImage: model.didSave ? "checkmark.circle.fill" : "hand.raised.fill"
+                )
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
             }
-
-            GlassEffectContainer(spacing: BulkheadMetrics.glassGroupSpacing) {
-                HStack(spacing: BulkheadMetrics.glassGroupSpacing) {
-                    Button {
-                        model.teach(desiredAction: .junk)
-                        onReadyChanged(true)
-                    } label: {
-                        Label("Spam", systemImage: "hand.raised.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                    }
-                    .buttonStyle(.glassProminent)
-                    .tint(.red)
-
-                    Button {
-                        model.teach(desiredAction: .allow)
-                        onReadyChanged(true)
-                    } label: {
-                        Label("Allow", systemImage: "checkmark.shield.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                    }
-                    .buttonStyle(.glassProminent)
-                    .tint(BulkheadPalette.gaugeEmerald)
-                }
-            }
+            .buttonStyle(.glassProminent)
+            .tint(model.didSave ? BulkheadPalette.gaugeEmerald : .red)
+            .disabled(model.didSave)
         }
     }
 }

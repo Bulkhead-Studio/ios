@@ -1,47 +1,43 @@
-<p align="center"><img src="../../assets/messanen-banner.svg" width="820" alt="Messanen — Native iOS SMS/RCS spam gate with offline Gemini distillation" /></p>
+<p align="center"><img src="../../assets/messanen-banner.svg" width="820" alt="Messanen — Native iOS SMS/RCS spam gate with on-device Apple Intelligence" /></p>
 
 # Messanen (מסנן)
 
-Minimalist, native iOS 26/27 Liquid Glass SMS/RCS spam gate in **Bulkhead Studio** (`bulkhead-studio/ios`) with **zero data collection**, **zero battery hit**, and **offline Gemini prompt distillation**.
+Minimalist, native iOS 26/27 Liquid Glass SMS/RCS spam gate in **Bulkhead Studio** (`bulkhead-studio/ios`) with **zero network calls**, **zero data collection**, **zero battery hit**, and **on-device Apple Intelligence** rule tuning.
 
 ## How It Works
 
 ```text
-User Prompt ─▶ Gemini (main app only, on Save) ─▶ Rules + Synthetic Corpus ─▶ Pure-Swift 16 KB Model
-                                                                                     │ (App Group, read-only)
-Incoming Unknown SMS/RCS ─▶ ILMessageFilterExtension (<2 ms, 0 network) ─────────────┴─▶ Allow or Spam (0 notif)
+Shield Home / Ephemeral Tuner ─▶ Apple Intelligence (MessanenAI, on-device) ─▶ Pure-Swift 16 KB Pack
+                                                                                   │ (App Group, read-only)
+Incoming Unknown SMS/RCS ─▶ ILMessageFilterExtension (<2 ms, 0 network) ───────────┴─▶ Allow or Spam (0 notif)
 ```
 
-- **Hard Privacy Invariant:** `MessanenFilter` (`ILMessageFilterExtension`) links only `MessanenCore` — strictly zero network, read-only App Group, `<2 ms` pure-Swift classifier. BYO Gemini API key stays exclusively in iOS Keychain inside the main app on explicit Save/Distill.
-- **Zero-Friction Teaching:** swipe down **Control Center** (`MessanenControls`), trigger **Action Button / Back Tap**, or use the in-Messages **Report Messages** sheet (`MessanenReporter`) to retrain locally in `<50 ms`.
+- **Hard Privacy Invariant:** Zero `URLSession`, zero `AuthenticationServices`, zero API keys across the entire app (enforced by `scripts/check-invariants.py`). `MessanenFilter` links only `MessanenCore` (no `MessanenAI`, no `FoundationModels`, no UIKit/SwiftUI).
+- **Zero-Friction Blocking:** Block any sender directly on Home (`block Sender`), via Control Center (`MessanenControls`), or inside Messages via **Report Messages** (`MessanenReporter` → `SharedReportQueue` Keychain bridge).
 
 ## Quick Start (Monorepo Root)
 
 1. **Configure shared signing once at the monorepo root (gitignored):**
    ```sh
    cp Config/LocalSigning.xcconfig.example Config/LocalSigning.xcconfig
-   # Or run: python3 apps/messanen/tools/setup_local_dev.py --team-id <TEAM_ID> --bundle-prefix <PREFIX>
    ```
-2. **Generate project & run unit tests:**
+2. **Run unit tests, agentic evals & negative controls:**
    ```sh
    (cd apps/messanen/Packages/MessanenCore && swift test)
-   (cd apps/messanen && xcodegen generate)
+   (cd apps/messanen/Packages/MessanenCore && swift run messanen-eval --negative-control)
+   (cd apps/messanen/Packages/MessanenCore && swift run messanen-eval --provider apple --json)
    ```
-3. **Build & deploy over Wi-Fi via Drydock:**
+3. **Generate project & deploy over Wi-Fi via Drydock:**
    ```sh
+   (cd apps/messanen && xcodegen generate)
    ./infra/drydock/deploy-wifi.sh apps/messanen Messanen <BULKHEAD_BUNDLE_ID_PREFIX>.messanen
    ```
-4. **Optional live Gemini distillation benchmark** (reads `GEMINI_API_KEY` from env):
-   ```sh
-   (cd apps/messanen/Packages/MessanenCore && swift run messanen-distill --live)
-   ```
-5. **Enable on iPhone:** *Settings → Apps → Messages → Unknown & Spam → Text Message Filter → Messanen*.
+4. **Enable on iPhone:** Follow the built-in 2-step interactive setup guide (*Messages → Unknown & Spam → Messanen* and *Phone → SMS/Call Reporting → Messanen*).
 
 ## Layout
 
-- [`Packages/MessanenCore/`](Packages/MessanenCore/Package.swift) — Pure-Swift normalizer (EN+HE + leetspeak), OTP rescue, deterministic FNV-1a hashed n-gram classifier, and Gemini distiller.
-- [`App/`](App/Sources/MessanenApp.swift) — iOS 26/27 Liquid Glass SwiftUI host app wired to [`BulkheadCore`](../../packages/BulkheadCore/Package.swift) + [`BulkheadUI`](../../packages/BulkheadUI/Package.swift) and Keychain-only API key store.
-- [`MessageFilterExtension/`](MessageFilterExtension/MessageFilterExtension.swift) — Sandboxed `ILMessageFilterExtension` (`MessanenCore` only, read-only App Group, zero network, `<2 ms`).
-- [`ReporterExtension/`](ReporterExtension/MessanenReporterViewController.swift) & [`ControlExtension/`](ControlExtension/MessanenControlsBundle.swift) — In-Messages `ILClassificationUIExtension` and Control Center controls styled with `BulkheadUI`.
-- [`Config/Base.xcconfig`](Config/Base.xcconfig) — Inherits root [`../../Config/Base.xcconfig`](../../Config/Base.xcconfig) and root `Config/LocalSigning.xcconfig`.
+- [`Packages/MessanenCore/`](Packages/MessanenCore/Package.swift) — Pure-Swift normalizer (EN+HE + leetspeak), OTP rescue, FNV-1a hashed n-gram classifier, `SharedReportQueue`, `MessanenAI` (`FoundationModels`), and `messanen-eval` CLI.
+- [`App/`](App/Sources/MessanenApp.swift) — Shield-First iOS 26/27 Liquid Glass SwiftUI host app + ephemeral `PolicyTunerSheet` + 2-step `SetupGuideView`.
+- [`MessageFilterExtension/`](MessageFilterExtension/MessageFilterExtension.swift) — Sandboxed `ILMessageFilterExtension` (`MessanenCore` only, read-only App Group + Keychain pending sender check, `<2 ms`).
+- [`ReporterExtension/`](ReporterExtension/MessanenReporterViewController.swift) & [`ControlExtension/`](ControlExtension/MessanenControlsBundle.swift) — Sender-first in-Messages `ILClassificationUIExtension` and Control Center controls.
 - [`DECISIONS.md`](../../DECISIONS.md) & [`.agents/skills/messanen-sms-extensions/`](../../.agents/skills/messanen-sms-extensions/SKILL.md) — Architectural decisions, workflow, and empirical iOS 26/27 gotchas.

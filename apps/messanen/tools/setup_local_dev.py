@@ -2,8 +2,8 @@
 """Configure the monorepo root Config/LocalSigning.xcconfig (mode 0600, gitignored) for Messanen.
 
 Owns: idempotent setup/update of <repo-root>/Config/LocalSigning.xcconfig so developers maintain
-a single gitignored signing file across all Bulkhead Studio apps, with optional Debug-only
-MESSANEN_DEV_GEMINI_API_KEY injection. Never prints secret values or personal identifiers.
+a single gitignored signing file across all Bulkhead Studio apps. Never prints secret values or
+personal identifiers.
 """
 
 from __future__ import annotations
@@ -20,7 +20,6 @@ MANAGED_KEYS = {
     "DEVELOPMENT_TEAM",
     "BULKHEAD_BUNDLE_ID_PREFIX",
     "MESSANEN_BUNDLE_ID_PREFIX",
-    "MESSANEN_DEV_GEMINI_API_KEY[config=Debug]",
 }
 
 
@@ -63,7 +62,6 @@ def main() -> int:
     ap.add_argument("--team-id", default="", help="10-char Apple Developer Team ID (or env APPLE_TEAM_ID / DEVELOPMENT_TEAM)")
     ap.add_argument("--bundle-prefix", default="", help="Bulkhead bundle ID prefix (or env BULKHEAD_BUNDLE_ID_PREFIX)")
     ap.add_argument("--messanen-prefix", default="", help="Optional Messanen bundle ID override")
-    ap.add_argument("--secrets-file", default="", help="Optional .env file containing GEMINI_API_KEY")
     ap.add_argument("--dry-run", action="store_true", help="Report resolved status without writing Config/LocalSigning.xcconfig")
     args = ap.parse_args()
 
@@ -72,7 +70,6 @@ def main() -> int:
     dest = repo_root / "Config" / "LocalSigning.xcconfig"
 
     existing = parse_kv(dest)
-    secrets = parse_kv(Path(args.secrets_file).expanduser()) if args.secrets_file else {}
 
     team = (
         args.team_id.strip()
@@ -94,23 +91,15 @@ def main() -> int:
         or existing.get("MESSANEN_BUNDLE_ID_PREFIX", "")
         or DEFAULT_MESSANEN_PREFIX
     )
-    gemini_key = (
-        os.environ.get("GEMINI_API_KEY", "").strip()
-        or secrets.get("GEMINI_API_KEY", "")
-        or existing.get("MESSANEN_DEV_GEMINI_API_KEY[config=Debug]", "")
-    )
 
     lines = [
-        "// Gitignored monorepo local signing & DEBUG-only dev config (mode 0600).",
+        "// Gitignored monorepo local signing config (mode 0600).",
         "// Shared across all Bulkhead Studio apps — NEVER commit this file.",
         "",
         f"DEVELOPMENT_TEAM = {team}" if team else "// DEVELOPMENT_TEAM = YOUR_APPLE_TEAM_ID",
         f"BULKHEAD_BUNDLE_ID_PREFIX = {bundle_prefix}",
         f"MESSANEN_BUNDLE_ID_PREFIX = {messanen_prefix}",
     ]
-    if gemini_key:
-        # Debug-only xcconfig conditional so Release archives NEVER embed the dev key.
-        lines.append(f"MESSANEN_DEV_GEMINI_API_KEY[config=Debug] = {gemini_key}")
 
     extras = preserved_extra_lines(dest)
     if extras:
@@ -130,8 +119,7 @@ def main() -> int:
     print(
         f"{action} {dest.relative_to(repo_root)} (mode 0600): "
         f"team={'configured' if bool(TEAM_ID_RE.fullmatch(team)) else 'missing'}, "
-        f"bundle_prefix={'custom' if bundle_prefix != DEFAULT_PREFIX else 'default'}, "
-        f"debug_gemini_key={'configured' if bool(gemini_key) else 'missing'}"
+        f"bundle_prefix={'custom' if bundle_prefix != DEFAULT_PREFIX else 'default'}"
     )
     print("Deploy via Drydock: ./infra/drydock/deploy-wifi.sh apps/messanen Messanen <BULKHEAD_BUNDLE_ID_PREFIX>.messanen")
     return 0

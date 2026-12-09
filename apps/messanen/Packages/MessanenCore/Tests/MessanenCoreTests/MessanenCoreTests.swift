@@ -1,5 +1,6 @@
 // Unit tests for MessanenCore: normalization, FNV-1a determinism, hard-negative/hard-positive
-// accuracy, Strict Vault vs Standard gating, 1-tap feedback learning, and Gemini JSON parsing.
+// accuracy, Strict Vault vs Standard gating, 1-tap feedback learning, SharedReportQueue,
+// DirectCommandParser, and PackBuilder regex safety.
 
 import Foundation
 import Testing
@@ -83,14 +84,12 @@ struct MessanenCoreTests {
     func instantFeedbackLearning() {
         let initial = StarterPack.makeDefault(gateMode: .standard)
 
-        // Suppose a brand-new legitimate local clinic sends an SMS with a short link.
         let newClinic = SMSMessage(sender: "DentSmile", body: "הזדמנות אחרונה לאשר את הגעתך מחר 09:00 https://bit.ly/dent1")
         let fbAllow = FeedbackRecord(sender: newClinic.sender, body: newClinic.body, desiredAction: .allow, pinSender: true)
         let afterAllow = FeedbackEngine.applyFeedback(fbAllow, to: initial)
         let dAllow = FilterEvaluator(pack: afterAllow).evaluate(newClinic)
         #expect(dAllow.action == .allow)
 
-        // Now teach an unlisted subtle spam message WITHOUT pinning sender (classifier learns text pattern).
         let subtleSpam = SMSMessage(sender: "AlertInfo", body: "הצעה מיוחדת להשקעת נדלן בחול תשואה מובטחת 18 אחוז לשנה")
         let fbJunk = FeedbackRecord(sender: subtleSpam.sender, body: subtleSpam.body, desiredAction: .junk, pinSender: false)
         let afterJunk = FeedbackEngine.applyFeedback(fbJunk, to: afterAllow)
@@ -99,7 +98,6 @@ struct MessanenCoreTests {
         )
         #expect(dJunk.action == .junk)
 
-        // Removing the feedback cleanly removes the pinned sender override.
         let afterRemove = FeedbackEngine.removeFeedback(id: fbAllow.id, from: afterJunk)
         #expect(!afterRemove.userAllowedSenders.contains("DentSmile"))
     }
@@ -116,38 +114,27 @@ struct MessanenCoreTests {
         #expect(eval.evaluate(otp).action == .allow)
     }
 
-    @Test("GeminiDistiller parses structured response and filters invalid regexes safely")
-    func geminiResponseParsingAndRegexSafety() throws {
-        let innerJSON = """
-        {
-          "allowSenders": ["CLALIT", "Cello"],
-          "blockSenders": ["SpamCo"],
-          "rules": [
-            {"label": "Valid loan", "pattern": "הלוואה מיידית", "action": "junk", "matchSenderOnly": false},
-            {"label": "Broken regex", "pattern": "[unclosed(", "action": "junk", "matchSenderOnly": false}
-          ],
-          "examples": [
-            {"sender": "Cello", "body": "חניה אושרה https://cellopark.co.il/1", "action": "allow"},
-            {"sender": "SpamCo", "body": "הלוואה מיידית ללא ערבים", "action": "junk"}
-          ]
-        }
-        """
-        let envelope: [String: Any] = [
-            "candidates": [
-                ["content": ["parts": [["text": innerJSON]]]]
-            ]
-        ]
-        let data = try JSONSerialization.data(withJSONObject: envelope)
-        let artifact = try GeminiDistiller.parseGeminiResponse(data)
-        let pack = GeminiDistiller.buildCompiledPack(
-            from: artifact,
+    @Test("PackBuilder filters malformed regexes safely and anchors baseline examples")
+    func packBuilderRegexSafety() {
+        let pack = PackBuilder.build(
+            rules: [
+                PackBuilder.RuleInput(label: "Valid loan", pattern: "הלוואה מיידית", action: .junk),
+                PackBuilder.RuleInput(label: "Broken regex", pattern: "[unclosed(", action: .junk),
+            ],
+            examples: [
+                LabeledExample(sender: "SpamCo", body: "הלוואה מיידית ללא ערבים", action: .junk),
+            ],
+            allowSenders: ["CLALIT", "Cello"],
+            blockSenders: ["SpamCo"],
             prompt: "Test prompt",
-            modelID: GeminiDistiller.defaultModelID,
+            policyMarkdown: "### Blocking\n- **Loan promos**",
+            modelID: "apple-intelligence",
             existingPack: StarterPack.makeDefault()
         )
         #expect(pack.rules.count == 1)
         #expect(pack.rules[0].label == "Valid loan")
         #expect(pack.compiledAllowSenders.contains("Cello"))
+        #expect(pack.compiledBlockSenders.contains("SpamCo"))
         #expect(pack.classifier.weights.count == HashedLinearModel.defaultDimension)
     }
 
@@ -156,5 +143,66 @@ struct MessanenCoreTests {
         let parsed = SharedPackStore.parseClipboardSMS("Maybe Spam: Cello\nהכי כיף לחנות עם Cello")
         #expect(parsed?.sender == "Cello")
         #expect(parsed?.body == "הכי כיף לחנות עם Cello")
+    }
+
+    @Test("Direct sender blocking silences future SMS with zero message body")
+    func directSenderBlocking() {
+        let initial = StarterPack.makeDefault(gateMode: .standard)
+        let blocked = FeedbackEngine.blockSender("EhzreyMa4s", in: initial)
+        let eval = FilterEvaluator(pack: blocked)
+
+        let benignBody = SMSMessage(sender: "ehzreyma4s", body: "Hi, quick update")
+        #expect(eval.evaluate(benignBody).action == .junk)
+
+        let unblocked = FeedbackEngine.unblockSender("EhzreyMa4s", in: blocked)
+        #expect(unblocked.userBlockedSenders.isEmpty)
+    }
+
+    @Test("SharedReportQueue bridges pending reports into FilterEvaluator and drains into CompiledPack")
+    func sharedReportQueueBridge() throws {
+        let storage = InMemoryReportStorage()
+        let queue = SharedReportQueue(storage: storage)
+
+        try queue.enqueue(PendingReport(sender: "SpamWave", body: "Get rich now", blockSender: true))
+        try queue.enqueue(PendingReport(sender: "SpamWave", body: "Get rich now", blockSender: true))
+        #expect(queue.loadPending().count == 1)
+
+        let basePack = StarterPack.makeDefault(gateMode: .standard)
+        let instantEval = FilterEvaluator(pack: basePack, pendingBlockedSenders: queue.pendingBlockedSenders())
+        let followUp = SMSMessage(sender: "SpamWave", body: "Totally different text")
+        #expect(instantEval.evaluate(followUp).action == .junk)
+
+        let drained = queue.drainPending()
+        #expect(drained.count == 1)
+        #expect(queue.loadPending().isEmpty)
+
+        let merged = FeedbackEngine.applyPendingReports(drained, to: basePack)
+        #expect(merged.userBlockedSenders.contains("SpamWave"))
+        #expect(merged.feedbackRecords.count == 1)
+        #expect(FilterEvaluator(pack: merged).evaluate(followUp).action == .junk)
+    }
+
+    @Test("DirectCommandParser matches EN+HE sender blocks and rejects category prose")
+    func directCommandParsing() {
+        #expect(DirectCommandParser.parseBlockSenders("block MoadonHot") == ["MoadonHot"])
+        #expect(DirectCommandParser.parseBlockSenders("חסום +972546485701, EhzreyMa4s") == ["+972546485701", "EhzreyMa4s"])
+        #expect(DirectCommandParser.parseBlockSenders("block political spam") == nil)
+        #expect(DirectCommandParser.parseBlockSenders("stop all loan offers please") == nil)
+        #expect(DirectCommandParser.parseBlockSenders("Bloxk loans related messages") == nil)
+    }
+
+    @Test("PackBuilder.removePolicyLine deletes Markdown bullet and prunes matching blocking rule")
+    func manualPolicyLineRemoval() {
+        var pack = StarterPack.makeDefault()
+        // Line 1 is "- **Politics & elections** — campaigns, voter blasts, petitions"
+        let lines = pack.effectivePolicyMarkdown.components(separatedBy: .newlines)
+        let politicsIdx = lines.firstIndex(where: { $0.contains("Politics & elections") })!
+        #expect(pack.rules.contains(where: { $0.label == "Politics" }))
+
+        pack = PackBuilder.removePolicyLine(at: politicsIdx, from: pack)
+        #expect(!pack.effectivePolicyMarkdown.contains("Politics & elections"))
+        #expect(!pack.rules.contains(where: { $0.label == "Politics" }))
+        // Built-in allow rules (clinics/parking/delivery/receipt) must stay untouched.
+        #expect(pack.rules.contains(where: { $0.action == .allow }))
     }
 }

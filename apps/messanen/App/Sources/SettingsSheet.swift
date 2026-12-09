@@ -1,7 +1,8 @@
-// Native iOS Settings sheet: Gate Policy, SOTA Gemini Distiller selector, Keychain API key,
-// Learned Corrections list, Messages & Control Center activation, and Privacy proof.
+// Native iOS Settings sheet: On-Device Apple Intelligence status, Shield Mode,
+// Interactive iOS Setup Guide, and zero-network Privacy proof.
 
 import BulkheadUI
+import MessanenAI
 import MessanenCore
 import SwiftUI
 
@@ -9,143 +10,124 @@ struct SettingsSheet: View {
     @Bindable var store: MessanenStore
     @Environment(\.dismiss) private var dismiss
 
-    @State private var apiKeyDraft: String = KeychainStore.loadAPIKey()
-    @State private var keySavedNotice = false
-    @FocusState private var isKeyFieldFocused: Bool
+    @State private var showSetupGuide = false
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("Gate") {
-                    Picker("Unknown SMS", selection: Binding(
-                        get: { store.pack.gateMode },
-                        set: { store.setGateMode($0) }
-                    )) {
-                        Text("Standard").tag(GateMode.standard)
-                        Text("Strict Vault").tag(GateMode.strictVault)
-                    }
-
-                    Toggle("2FA / OTP Rescue", isOn: Binding(
-                        get: { store.pack.protectOTPs },
-                        set: { store.setProtectOTPs($0) }
-                    ))
-                }
-
-                Section {
-                    Picker("Model", selection: $store.modelID) {
-                        ForEach(GeminiDistiller.supportedModels) { option in
-                            VStack(alignment: .leading) {
-                                Text(option.displayName)
-                                Text(option.subtitle)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .tag(option.id)
-                        }
-                    }
-
-                    SecureField("Gemini API Key", text: $apiKeyDraft)
-                        .focused($isKeyFieldFocused)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.done)
-                        .onSubmit { isKeyFieldFocused = false }
-
-                    HStack {
-                        Button("Save to Keychain") {
-                            KeychainStore.saveAPIKey(apiKeyDraft)
-                            keySavedNotice = true
-                        }
-                        Spacer()
-                        if keySavedNotice {
-                            Label("Saved", systemImage: "checkmark.circle.fill")
-                                .font(.caption)
-                                .foregroundStyle(BulkheadPalette.gaugeEmerald)
-                        }
-                    }
-                } header: {
-                    Text("Gemini Compiler")
-                } footer: {
-                    Text("Used only when you tap Distill. Incoming SMS never leave your iPhone.")
-                }
-
-                if !store.pack.feedbackRecords.isEmpty {
-                    Section("Taught (\(store.pack.feedbackRecords.count))") {
-                        ForEach(store.pack.feedbackRecords.reversed()) { rec in
-                            HStack(alignment: .top, spacing: 10) {
-                                Image(systemName: rec.desiredAction == .junk ? "hand.raised.fill" : "checkmark.shield.fill")
-                                    .foregroundStyle(rec.desiredAction == .junk ? .red : BulkheadPalette.gaugeEmerald)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(rec.sender.isEmpty ? "Unknown" : rec.sender)
-                                        .font(.subheadline.weight(.semibold))
-                                    Text(rec.body)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(2)
-                                }
-                            }
-                        }
-                        .onDelete { offsets in
-                            let reversed = Array(store.pack.feedbackRecords.reversed())
-                            for index in offsets {
-                                store.removeFeedback(id: reversed[index].id)
-                            }
-                        }
-                    }
-                }
-
-                Section {
-                    Label("1. Settings -> Apps -> Messages -> Unknown & Spam -> Text Message Filter -> Messanen", systemImage: "message.badge.filled.fill")
-                        .font(.footnote)
-                    Label("2. Settings -> Apps -> Phone -> SMS/Call Reporting -> Messanen", systemImage: "exclamationmark.bubble.fill")
-                        .font(.footnote)
-                    Label("3. Control Center -> Add Control -> Messanen", systemImage: "switch.2")
-                        .font(.footnote)
-
-                    Button {
-                        if let url = URL(string: UIApplication.openSettingsURLString) {
-                            UIApplication.shared.open(url)
-                        }
-                    } label: {
-                        Label("Open iOS Settings", systemImage: "gear")
-                    }
-                } header: {
-                    Text("iOS Setup")
-                } footer: {
-                    Text("Apple restricts apps to opening their own Settings page (no public deep link directly into Messages -> Unknown & Spam).")
-                }
-
-                Section("Privacy") {
-                    Label("0 data collected · 0 analytics · 0 servers", systemImage: "lock.shield.fill")
-                        .font(.footnote)
-                }
-
-                Section {
-                    Button("Reset Starter Pack", role: .destructive) {
-                        store.resetToStarterPack()
-                    }
-                }
+                onDeviceIntelligenceSection
+                gateSection
+                iosSetupSection
+                privacySection
+                resetSection
             }
-            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $showSetupGuide) {
+                SetupGuideView(store: store) {
+                    showSetupGuide = false
+                }
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+            }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") {
-                        isKeyFieldFocused = false
                         dismiss()
                     }
                 }
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button {
-                        isKeyFieldFocused = false
-                    } label: {
-                        Label("Done", systemImage: "keyboard.chevron.compact.down")
-                            .labelStyle(.titleAndIcon)
-                            .font(.subheadline.weight(.semibold))
-                    }
+            }
+        }
+    }
+
+    private var onDeviceIntelligenceSection: some View {
+        Section {
+            HStack(spacing: 12) {
+                Image(systemName: "apple.intelligence")
+                    .font(.title3)
+                    .foregroundStyle(AppleIntelligenceBridge.isAvailable ? BulkheadPalette.gaugeEmerald : BulkheadPalette.marineBrass)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Apple Intelligence")
+                        .font(.subheadline.weight(.semibold))
+                    Text(AppleIntelligenceBridge.availabilityLabel)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
+
+                Spacer()
+
+                Image(systemName: AppleIntelligenceBridge.isAvailable ? "checkmark.circle.fill" : "exclamationmark.circle")
+                    .foregroundStyle(AppleIntelligenceBridge.isAvailable ? BulkheadPalette.gaugeEmerald : BulkheadPalette.marineBrass)
+            }
+        } header: {
+            Text("On-Device Tuner")
+        } footer: {
+            Text("Runs 100% locally via Apple Foundation Models — zero login, zero API keys, and zero network requests.")
+        }
+    }
+
+    private var gateSection: some View {
+        Section("Shield") {
+            Picker("Unknown SMS", selection: Binding(
+                get: { store.pack.gateMode },
+                set: { store.setGateMode($0) }
+            )) {
+                Text("Standard").tag(GateMode.standard)
+                Text("Strict Vault").tag(GateMode.strictVault)
+            }
+
+            Toggle("2FA / OTP Rescue", isOn: Binding(
+                get: { store.pack.protectOTPs },
+                set: { store.setProtectOTPs($0) }
+            ))
+        }
+    }
+
+    private var iosSetupSection: some View {
+        Section("iOS Activation") {
+            Button {
+                showSetupGuide = true
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "wand.and.stars")
+                        .foregroundStyle(BulkheadPalette.gaugeEmerald)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Interactive Setup Guide")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                        Text("Enable SMS Shield & Messages Reporting")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var privacySection: some View {
+        Section("Privacy & Engine") {
+            Label("Zero network calls · 0 data collected · 100% on-device", systemImage: "lock.shield.fill")
+                .font(.footnote)
+            LabeledContent("Compiled Rules", value: "\(store.pack.rules.count)")
+                .font(.footnote)
+            LabeledContent("Holdout Accuracy", value: "\(store.cvAccuracyPercent)%")
+                .font(.footnote)
+            LabeledContent("On-Device Model", value: "\(store.packSizeKB) KB")
+                .font(.footnote)
+        }
+    }
+
+    private var resetSection: some View {
+        Section {
+            Button("Reset Starter Shield", role: .destructive) {
+                store.resetToStarterPack()
             }
         }
     }

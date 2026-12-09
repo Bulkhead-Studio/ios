@@ -1,6 +1,5 @@
-// Control Center, Lock Screen, and Action Button controls for zero-friction Messanen actions.
-// Lets the user swipe down Control Center right over Messages.app to Teach Spam, Teach Allow,
-// or toggle Strict Vault without switching apps.
+// Control Center, Lock Screen, and Action Button controls for Messanen.
+// Keeps Control Center uncluttered: 1-tap Flag Spam + Strict Vault gate toggle (zero "Allow" clutter).
 
 import AppIntents
 import BulkheadUI
@@ -12,7 +11,6 @@ import WidgetKit
 struct MessanenControlsBundle: WidgetBundle {
     var body: some Widget {
         TeachSpamControl()
-        TeachAllowControl()
         VaultGateControl()
     }
 }
@@ -23,27 +21,12 @@ struct TeachSpamControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: Self.kind) {
             ControlWidgetButton(action: TeachClipboardAsSpamIntent()) {
-                Label("Teach Spam", systemImage: "hand.raised.fill")
+                Label("Flag Spam", systemImage: "hand.raised.fill")
             }
             .tint(.red)
         }
-        .displayName("Teach Spam")
-        .description("Mark the copied SMS as Spam immediately.")
-    }
-}
-
-struct TeachAllowControl: ControlWidget {
-    static let kind = "MessanenTeachAllowControl"
-
-    var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: Self.kind) {
-            ControlWidgetButton(action: TeachClipboardAsAllowIntent()) {
-                Label("Teach Allow", systemImage: "checkmark.shield.fill")
-            }
-            .tint(BulkheadPalette.gaugeEmerald)
-        }
-        .displayName("Teach Allow")
-        .description("Rescue the copied SMS as Allow and trust its sender.")
+        .displayName("Flag Spam")
+        .description("Mark the copied SMS as Spam and block its sender immediately.")
     }
 }
 

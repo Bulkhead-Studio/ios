@@ -1,7 +1,10 @@
-// Main-actor observable store coordinating CompiledPack persistence, instant local feedback
-// retraining (<50 ms), SOTA Gemini distillation, Control Center sync, and 1-tap pasteboard teach.
+// Main-actor observable store coordinating CompiledPack persistence, Shared Keychain report
+// draining from MessanenReporter, direct sender blocking, ephemeral on-device Apple Intelligence
+// tuning sessions (never persisted as stale chat history), and local classifier compilation.
+// INVARIANT: 100% offline — zero URLSession, zero API keys, zero cloud providers.
 
 import Foundation
+import MessanenAI
 import MessanenCore
 import Observation
 import WidgetKit
@@ -10,32 +13,25 @@ import WidgetKit
 @Observable
 final class MessanenStore {
     var pack: CompiledPack
-    var draftPrompt: String
-    var modelID: String
+    /// Ephemeral tuning session messages — reset cleanly on each new tuning session.
+    var tunerMessages: [PolicyChatMessage] = []
+    var isThinking = false
     var isDistilling = false
     var statusMessage: String?
     var errorMessage: String?
 
     init() {
         var loaded = SharedPackStore.loadReadOnly(appGroupID: AppConfig.appGroupID)
-        // Recompute 5-fold CV if migrating a pre-CV compiled pack so the metric ribbon never shows 0% CV.
         if loaded.classifier.validationAccuracy == 0 && !loaded.baseExamples.isEmpty {
             loaded.classifier = FeedbackEngine.retrainClassifier(for: loaded)
         }
         self.pack = loaded
-        self.draftPrompt = loaded.sourcePrompt
-        // Upgrade any previously persisted legacy model ID to the current SOTA default.
-        let validIDs = Set(GeminiDistiller.supportedModels.map(\.id))
-        self.modelID = validIDs.contains(loaded.modelID) ? loaded.modelID : GeminiDistiller.defaultModelID
         try? SharedPackStore.save(loaded, appGroupID: AppConfig.appGroupID)
+        syncPendingReports()
     }
 
-    var hasAPIKey: Bool {
-        !KeychainStore.loadAPIKey().isEmpty
-    }
-
-    var modelDisplayName: String {
-        GeminiDistiller.supportedModels.first(where: { $0.id == modelID })?.displayName ?? modelID
+    var isAppleIntelligenceReady: Bool {
+        AppleIntelligenceBridge.isAvailable
     }
 
     var cvAccuracyPercent: Int {
@@ -47,23 +43,61 @@ final class MessanenStore {
         return max(1, data.count / 1024)
     }
 
+    var flaggedSpamRecords: [FeedbackRecord] {
+        pack.feedbackRecords.filter { $0.desiredAction == .junk }
+    }
+
+    // MARK: - Pack & Pending Report Sync
+
     func reloadFromAppGroup() {
         pack = SharedPackStore.loadReadOnly(appGroupID: AppConfig.appGroupID)
+        syncPendingReports()
     }
 
     func evaluate(_ message: SMSMessage) -> FilterDecision {
         FilterEvaluator(pack: pack).evaluate(message)
     }
 
+    func syncPendingReports() {
+        let pending = SharedReportQueue.shared.drainPending()
+        guard !pending.isEmpty else { return }
+
+        pack = FeedbackEngine.applyPendingReports(pending, to: pack)
+        persistPack(
+            status: pending.count == 1
+                ? "Synced 1 spam report from Messages"
+                : "Synced \(pending.count) spam reports from Messages"
+        )
+    }
+
+    // MARK: - Direct Shield & Sender Controls (Zero Network)
+
     func setGateMode(_ mode: GateMode) {
         pack.gateMode = mode
-        persistPack(status: mode == .strictVault ? "Strict Vault on" : "Standard gate")
+        persistPack(status: mode == .strictVault ? "Strict Vault enabled" : "Standard shield active")
         ControlCenter.shared.reloadControls(ofKind: "MessanenVaultControl")
     }
 
     func setProtectOTPs(_ enabled: Bool) {
         pack.protectOTPs = enabled
-        persistPack(status: enabled ? "OTP lock on" : "OTP lock off")
+        persistPack(status: enabled ? "OTP rescue on" : "OTP rescue off")
+    }
+
+    func blockSender(_ rawSender: String) {
+        let cleaned = rawSender.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        pack = FeedbackEngine.blockSender(cleaned, in: pack)
+        persistPack(status: "Blocked \(cleaned)")
+    }
+
+    func unblockSender(_ sender: String) {
+        pack = FeedbackEngine.unblockSender(sender, in: pack)
+        persistPack(status: "Unblocked \(sender)")
+    }
+
+    func removeAllowedSender(_ sender: String) {
+        pack = FeedbackEngine.removeAllowedSender(sender, in: pack)
+        persistPack(status: "Removed exception")
     }
 
     func recordFeedback(sender: String, body: String, desiredAction: FilterAction, pinSender: Bool) {
@@ -74,58 +108,159 @@ final class MessanenStore {
             pinSender: pinSender
         )
         pack = FeedbackEngine.applyFeedback(record, to: pack)
-        persistPack(status: desiredAction == .junk ? "Learned -> Spam" : "Learned -> Allow")
+        persistPack(status: desiredAction == .junk ? "Flagged as Spam" : "Rescued to Inbox")
     }
 
     func removeFeedback(id: UUID) {
         pack = FeedbackEngine.removeFeedback(id: id, from: pack)
-        persistPack(status: "Removed correction")
+        persistPack(status: "Removed flagged item")
+    }
+
+    func flagPastedSMS(_ rawClipboard: String) {
+        guard let parsed = SharedPackStore.parseClipboardSMS(rawClipboard) else {
+            errorMessage = "Nothing looks like an SMS on your clipboard."
+            return
+        }
+        let shouldPin = !parsed.sender.isEmpty
+        recordFeedback(sender: parsed.sender, body: parsed.body, desiredAction: .junk, pinSender: shouldPin)
+    }
+
+    func removePolicyLine(at lineIndex: Int) {
+        pack = PackBuilder.removePolicyLine(at: lineIndex, from: pack)
+        persistPack(status: "Removed policy rule")
     }
 
     func resetToStarterPack() {
         let fresh = StarterPack.makeDefault(gateMode: pack.gateMode)
         pack = fresh
-        draftPrompt = fresh.sourcePrompt
-        persistPack(status: "Reset starter pack")
+        persistPack(status: "Reset starter shield")
     }
 
-    func distillWithGemini() async {
-        let key = KeychainStore.loadAPIKey()
-        guard !key.isEmpty else {
-            errorMessage = "Add Gemini API key in Settings"
+    // MARK: - Ephemeral On-Device Apple Intelligence Tuner
+
+    func startFreshTunerSession() {
+        errorMessage = nil
+        let spamCount = flaggedSpamRecords.count
+        let blockedSenders = pack.userBlockedSenders
+
+        let greeting: String
+        if !isAppleIntelligenceReady {
+            greeting = "Apple Intelligence isn't enabled on this iPhone yet — you can still type `block Sender` here or use **Blocked Senders** and **Test SMS** 100% offline."
+        } else if spamCount > 0 {
+            let sampleSenders = Array(Set(flaggedSpamRecords.map(\.sender).filter { !$0.isEmpty })).sorted().prefix(3)
+            let sampleText = sampleSenders.isEmpty ? "" : " (\(sampleSenders.map { "`\($0)`" }.joined(separator: ", ")))"
+            greeting = "I see **\(spamCount)** flagged spam item\(spamCount == 1 ? "" : "s")\(sampleText). Tap **Tune from flagged** below, or tell me what else to block."
+        } else if !blockedSenders.isEmpty {
+            greeting = "You have **\(blockedSenders.count)** blocked sender\(blockedSenders.count == 1 ? "" : "s") on top of your active policy. What else is getting through?"
+        } else {
+            greeting = "What kind of spam bothers you most? Describe a category or name a sender to block."
+        }
+
+        tunerMessages = [PolicyChatMessage(role: .assistant, text: greeting)]
+    }
+
+    func sendTunerMessage(_ rawText: String) async {
+        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !isThinking, !isDistilling else { return }
+
+        errorMessage = nil
+        tunerMessages.append(PolicyChatMessage(role: .user, text: text))
+
+        // Instant zero-LLM sender-block fast path.
+        if let directSenders = DirectCommandParser.parseBlockSenders(text) {
+            for sender in directSenders {
+                pack = FeedbackEngine.blockSender(sender, in: pack)
+            }
+            persistPack(status: "Blocked \(directSenders.joined(separator: ", "))")
+            let formatted = directSenders.map { "**\($0)**" }.joined(separator: ", ")
+            tunerMessages.append(
+                PolicyChatMessage(
+                    role: .assistant,
+                    text: "Blocked \(formatted) immediately — all future SMS from them go silently to Spam."
+                )
+            )
             return
         }
-        let prompt = draftPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !prompt.isEmpty else {
-            errorMessage = "Enter a filtering policy first"
+
+        guard isAppleIntelligenceReady else {
+            tunerMessages.append(
+                PolicyChatMessage(
+                    role: .assistant,
+                    text: "Enable **Apple Intelligence** in iOS Settings to tune natural-language rules on-device, or type `block Sender` to block a sender directly."
+                )
+            )
             return
+        }
+
+        isThinking = true
+        let snapshotHistory = tunerMessages
+        let snapshotPack = pack
+
+        do {
+            let response = try await AppleIntelligenceBridge.respond(
+                history: snapshotHistory,
+                pack: snapshotPack
+            )
+            tunerMessages.append(
+                PolicyChatMessage(
+                    role: .assistant,
+                    text: response.reply,
+                    proposal: response.proposal
+                )
+            )
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isThinking = false
+    }
+
+    @discardableResult
+    func applyProposal(messageID: UUID) async -> Bool {
+        guard let idx = tunerMessages.firstIndex(where: { $0.id == messageID }),
+              let proposal = tunerMessages[idx].proposal,
+              !proposal.applied,
+              !isDistilling
+        else { return false }
+
+        guard isAppleIntelligenceReady else {
+            errorMessage = AppleIntelligenceBridge.availabilityLabel
+            return false
         }
 
         isDistilling = true
         errorMessage = nil
-        statusMessage = "Distilling · \(modelDisplayName)"
+        statusMessage = "Updating offline shield · Apple Intelligence"
 
-        let distiller = GeminiDistiller(modelID: modelID)
-        let currentPack = pack
+        var updatedPack = pack
+        for sender in proposal.addBlockSenders {
+            updatedPack = FeedbackEngine.blockSender(sender, in: updatedPack)
+        }
+        for sender in proposal.addAllowSenders {
+            updatedPack = FeedbackEngine.allowSender(sender, in: updatedPack)
+        }
+
         do {
-            let (compiled, progress) = try await distiller.distill(
-                prompt: prompt,
-                existingPack: currentPack,
-                apiKey: key
+            let (compiled, summary) = try await AppleIntelligenceBridge.compilePack(
+                prompt: proposal.compilerPrompt,
+                policyMarkdown: proposal.policyMarkdown.isEmpty ? updatedPack.policyMarkdown : proposal.policyMarkdown,
+                existingPack: updatedPack
             )
             pack = compiled
             try SharedPackStore.save(compiled, appGroupID: AppConfig.appGroupID)
+            tunerMessages[idx].proposal?.applied = true
             statusMessage = String(
-                format: "%d rules · %d%% CV · %.1fs",
-                progress.compiledRuleCount,
-                Int((progress.validationAccuracy * 100.0).rounded()),
-                progress.totalMs / 1000.0
+                format: "Shield updated · %d rules · %.1fs",
+                summary.compiledRuleCount,
+                summary.totalMs / 1000.0
             )
+            isDistilling = false
+            return true
         } catch {
             errorMessage = error.localizedDescription
             statusMessage = nil
+            isDistilling = false
+            return false
         }
-        isDistilling = false
     }
 
     private func persistPack(status: String) {

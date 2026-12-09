@@ -1,6 +1,8 @@
-// Primary Prompt Canvas — icon-first, ultra-native iOS 26/27 Liquid Glass UI.
-// Uses native .buttonStyle(.glass) / .glassProminent inside GlassEffectContainer,
-// numericText transitions, symbolEffect motion, and crisp Light + Dark adaptive surfaces.
+// Shield-First Home Screen for Messanen (iOS 26/27 Liquid Glass).
+// Your live Active Blocking Policy, Blocked Senders, and Recently Flagged spam sit directly on
+// Home — no raw prompt TextEditor, no permanent stale chat log, no "Allow" clutter.
+// The bottom floating Liquid Glass command bar handles 1-tap offline sender blocking or launches
+// a clean, ephemeral AI Tuning session sheet that clears on close and updates Home live on Apply.
 
 import BulkheadCore
 import BulkheadUI
@@ -10,69 +12,63 @@ import SwiftUI
 struct ContentView: View {
     @Bindable var store: MessanenStore
 
+    @State private var commandText = ""
+    @State private var showTunerSheet = false
+    @State private var pendingTunerPrompt: String?
     @State private var showTestSheet = false
     @State private var showSettings = false
-    @FocusState private var isPromptFocused: Bool
+    @State private var showBlockSenderAlert = false
+    @State private var quickSenderDraft = ""
+    @FocusState private var isCommandFocused: Bool
     @Namespace private var glassNS
-
-    private let quickDirectives: [(title: String, icon: String, snippet: String)] = [
-        ("OTP", "key.horizontal", "Never block 2FA or one-time verification codes."),
-        ("Deliveries", "shippingbox", "Allow package tracking, couriers, and store receipts."),
-        ("Medical", "cross.case", "Allow clinic appointments and doctor reminders."),
-        ("Politics", "megaphone.fill", "Send political campaigns and election blasts to Spam."),
-        ("Loans/Tax", "banknote", "Send loan offers and tax refund (החזרי מס) promos to Spam."),
-    ]
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: BulkheadMetrics.compactPadding) {
+                VStack(alignment: .leading, spacing: 14) {
                     headerBar
 
-                    metricRibbon
-
-                    promptCard
-
-                    directiveChips
-
                     if let error = store.errorMessage {
-                        Label(error, systemImage: "exclamationmark.triangle.fill")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.red)
-                            .padding(.horizontal, 4)
+                        statusBanner(text: error, icon: "exclamationmark.triangle.fill", color: .red)
                     } else if let status = store.statusMessage {
-                        Label(status, systemImage: store.isDistilling ? "sparkles" : "checkmark.circle.fill")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(store.isDistilling ? BulkheadPalette.hullSteel : BulkheadPalette.gaugeEmerald)
-                            .symbolEffect(.pulse, isActive: store.isDistilling)
-                            .padding(.horizontal, 4)
+                        statusBanner(
+                            text: status,
+                            icon: store.isDistilling ? "sparkles" : "checkmark.circle.fill",
+                            color: store.isDistilling ? BulkheadPalette.hullSteel : BulkheadPalette.gaugeEmerald
+                        )
+                    }
+
+                    if !store.flaggedSpamRecords.isEmpty {
+                        flaggedInboxCard
+                    }
+
+                    activePolicyCard
+
+                    blockedSendersCard
+
+                    if !store.pack.userAllowedSenders.isEmpty {
+                        rescuedExceptionsCard
                     }
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, 10)
-                .padding(.bottom, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 24)
             }
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
             .scrollDismissesKeyboard(.interactively)
-            .safeAreaInset(edge: .bottom) {
-                floatingActionBar
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                    .padding(.bottom, 10)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if isCommandFocused { isCommandFocused = false }
             }
-            .toolbar {
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button {
-                        isPromptFocused = false
-                    } label: {
-                        Label("Done", systemImage: "keyboard.chevron.compact.down")
-                            .labelStyle(.titleAndIcon)
-                            .font(.subheadline.weight(.semibold))
-                    }
-                }
+            .safeAreaInset(edge: .bottom) {
+                bottomCommandBar
             }
             .navigationBarHidden(true)
+            .sheet(isPresented: $showTunerSheet, onDismiss: { pendingTunerPrompt = nil }) {
+                PolicyTunerSheet(store: store, initialPrompt: pendingTunerPrompt)
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.visible)
+            }
             .sheet(isPresented: $showTestSheet) {
                 TestTeachSheet(store: store)
                     .presentationDetents([.large])
@@ -83,45 +79,76 @@ struct ContentView: View {
                     .presentationDetents([.large])
                     .presentationDragIndicator(.visible)
             }
+            .alert("Block Sender", isPresented: $showBlockSenderAlert) {
+                TextField("Sender ID or +972…", text: $quickSenderDraft)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("Block", role: .destructive) {
+                    store.blockSender(quickSenderDraft)
+                    quickSenderDraft = ""
+                }
+                Button("Cancel", role: .cancel) {
+                    quickSenderDraft = ""
+                }
+            } message: {
+                Text("Future SMS from this sender go silently to Spam with zero notifications.")
+            }
             .sensoryFeedback(.success, trigger: store.pack.compiledAt)
             .sensoryFeedback(.impact(weight: .light), trigger: store.pack.gateMode)
         }
     }
 
-    // MARK: - Floating Top Chrome
+    // MARK: - Top Header & Mode Switch
 
     private var headerBar: some View {
         HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(BulkheadVessel.messanen.displayName)
                     .font(.title2.weight(.bold))
-                Text("מסנן")
+                    .lineLimit(1)
+                Text("SMS Shield · מסנן")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(BulkheadPalette.hullSteel)
+                    .lineLimit(1)
             }
+            .minimumScaleFactor(0.85)
 
-            Spacer()
+            Spacer(minLength: 4)
 
             GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 8) {
                     Button {
-                        withAnimation(.spring(duration: 0.35, bounce: 0.25)) {
+                        withAnimation(.spring(duration: 0.32, bounce: 0.22)) {
                             let next: GateMode = (store.pack.gateMode == .standard) ? .strictVault : .standard
                             store.setGateMode(next)
                         }
                     } label: {
-                        Label(
-                            store.pack.gateMode == .strictVault ? "Vault" : "Standard",
-                            systemImage: store.pack.gateMode == .strictVault ? "lock.shield.fill" : "shield.lefthalf.filled"
-                        )
+                        HStack(spacing: 5) {
+                            Image(systemName: store.pack.gateMode == .strictVault ? "lock.shield.fill" : "shield.lefthalf.filled")
+                                .symbolEffect(.bounce, value: store.pack.gateMode)
+                            Text(store.pack.gateMode == .strictVault ? "Vault" : "Shield")
+                                .lineLimit(1)
+                        }
                         .font(.caption.weight(.semibold))
-                        .symbolEffect(.bounce, value: store.pack.gateMode)
+                        .fixedSize()
                     }
                     .buttonStyle(.glass)
-                    .tint(store.pack.gateMode == .strictVault ? BulkheadPalette.marineBrass : nil)
-                    .glassEffectID("gateMode", in: glassNS)
+                    .tint(store.pack.gateMode == .strictVault ? BulkheadPalette.marineBrass : BulkheadPalette.gaugeEmerald)
+                    .glassEffectID("modeBtn", in: glassNS)
 
                     Button {
+                        isCommandFocused = false
+                        showTestSheet = true
+                    } label: {
+                        Image(systemName: "waveform.path.ecg")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .buttonStyle(.glass)
+                    .accessibilityLabel("Test SMS")
+                    .glassEffectID("testBtn", in: glassNS)
+
+                    Button {
+                        isCommandFocused = false
                         showSettings = true
                     } label: {
                         Image(systemName: "slider.horizontal.3")
@@ -129,150 +156,306 @@ struct ContentView: View {
                     }
                     .buttonStyle(.glass)
                     .accessibilityLabel("Settings")
-                    .glassEffectID("settings", in: glassNS)
+                    .glassEffectID("settingsBtn", in: glassNS)
                 }
             }
         }
     }
 
-    // MARK: - Live Metric Ribbon (Icon-First, Zero Prose)
+    // MARK: - Card 1: Recently Flagged from Messages (Shown Only When Non-Empty)
 
-    private var metricRibbon: some View {
-        HStack(spacing: BulkheadMetrics.compactPadding) {
-            metricItem(icon: "line.3.horizontal.decrease", value: "\(store.pack.rules.count)", unit: "rules")
-            metricItem(icon: "checkmark.seal", value: "\(store.cvAccuracyPercent)%", unit: "CV")
-            metricItem(icon: "brain.head.profile", value: "\(store.pack.feedbackRecords.count)", unit: "taught")
-            Spacer()
-            Label("\(store.packSizeKB) KB", systemImage: "cpu")
-                .font(.caption2.monospacedDigit().weight(.medium))
-                .foregroundStyle(.tertiary)
-                .contentTransition(.numericText())
-        }
-        .padding(.horizontal, 4)
-    }
-
-    private func metricItem(icon: String, value: String, unit: String) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: icon)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(.caption.monospacedDigit().weight(.semibold))
-                .contentTransition(.numericText())
-            Text(unit)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    // MARK: - Prompt Canvas
-
-    private var promptCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private var flaggedInboxCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Policy")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if isPromptFocused {
-                    Button("Done") { isPromptFocused = false }
-                        .font(.footnote.weight(.semibold))
-                } else {
-                    Button {
-                        showSettings = true
-                    } label: {
-                        Label(store.modelDisplayName, systemImage: "sparkles")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            TextEditor(text: $store.draftPrompt)
-                .focused($isPromptFocused)
-                .font(.body)
-                .frame(height: 360)
-                .scrollContentBackground(.hidden)
-                .padding(10)
-                .background(
-                    Color(.secondarySystemGroupedBackground),
-                    in: RoundedRectangle(cornerRadius: BulkheadMetrics.cardCornerRadius, style: .continuous)
-                )
-        }
-    }
-
-    // MARK: - Quick Directives
-
-    private var directiveChips: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            GlassEffectContainer(spacing: 8) {
-                HStack(spacing: 8) {
-                    ForEach(quickDirectives, id: \.title) { item in
-                        Button {
-                            appendDirective(item.snippet)
-                        } label: {
-                            Label(item.title, systemImage: item.icon)
-                                .font(.caption.weight(.medium))
-                        }
-                        .buttonStyle(.glass)
-                    }
-                }
-                .padding(.vertical, 2)
-            }
-        }
-    }
-
-    private func appendDirective(_ line: String) {
-        let trimmed = store.draftPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.contains(line) {
-            store.draftPrompt = trimmed.isEmpty ? "- \(line)" : "\(trimmed)\n- \(line)"
-        }
-    }
-
-    // MARK: - Bottom Liquid Glass Action Bar
-
-    private var floatingActionBar: some View {
-        GlassEffectContainer(spacing: BulkheadMetrics.glassGroupSpacing) {
-            HStack(spacing: BulkheadMetrics.glassGroupSpacing) {
-                Button {
-                    isPromptFocused = false
-                    showTestSheet = true
-                } label: {
-                    Label("Test", systemImage: "waveform.path.ecg")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                }
-                .buttonStyle(.glass)
-                .glassEffectID("testBtn", in: glassNS)
-
-                Button {
-                    isPromptFocused = false
-                    if !store.hasAPIKey {
-                        showSettings = true
-                    } else {
-                        Task { await store.distillWithGemini() }
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        if store.isDistilling {
-                            ProgressView()
-                                .controlSize(.small)
-                            Text("Distilling")
-                        } else {
-                            Image(systemName: store.hasAPIKey ? "sparkles" : "key.fill")
-                            Text(store.hasAPIKey ? "Distill" : "Add Key")
-                        }
-                    }
+                Label("Flagged Spam (\(store.flaggedSpamRecords.count))", systemImage: "exclamationmark.bubble.fill")
                     .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
+                    .foregroundStyle(.red)
+                Spacer()
+                Button {
+                    openTuner(with: "Analyze the spam messages I flagged and tighten my filter around them.")
+                } label: {
+                    Label("Tune Rules", systemImage: "sparkles")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+            }
+
+            VStack(spacing: 8) {
+                ForEach(store.flaggedSpamRecords.reversed().prefix(4)) { rec in
+                    HStack(alignment: .top, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(rec.sender.isEmpty ? "Unknown Sender" : rec.sender)
+                                .font(.caption.weight(.semibold))
+                            if !rec.body.isEmpty {
+                                Text(rec.body)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                        }
+                        Spacer(minLength: 8)
+                        Button {
+                            withAnimation(.snappy) {
+                                store.removeFeedback(id: rec.id)
+                            }
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.subheadline)
+                                .foregroundStyle(.tertiary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Remove flagged message")
+                    }
+                    .padding(10)
+                    .background(
+                        Color(.tertiarySystemGroupedBackground),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
+                }
+            }
+        }
+        .padding(BulkheadMetrics.compactPadding)
+        .background(
+            Color(.secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: BulkheadMetrics.cardCornerRadius, style: .continuous)
+        )
+    }
+
+    // MARK: - Card 2: Active Blocking Policy (Formatted Markdown Directly on Home)
+
+    private var activePolicyCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "shield.lefthalf.filled")
+                    .font(.headline)
+                    .foregroundStyle(BulkheadPalette.gaugeEmerald)
+                Text("Active Policy")
+                    .font(.headline)
+                Spacer()
+                Button {
+                    openTuner(with: nil)
+                } label: {
+                    Label("Tune", systemImage: "sparkles")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.accentColor)
+            }
+
+            MarkdownPolicyView(markdown: store.pack.effectivePolicyMarkdown) { lineIndex in
+                withAnimation(.snappy) {
+                    store.removePolicyLine(at: lineIndex)
+                }
+            }
+        }
+        .padding(BulkheadMetrics.compactPadding)
+        .background(
+            Color(.secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: BulkheadMetrics.cardCornerRadius, style: .continuous)
+        )
+    }
+
+    // MARK: - Card 3: Blocked Senders (First-Class Sender Control)
+
+    private var blockedSendersCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label(
+                    "Blocked Senders",
+                    systemImage: "hand.raised.fill"
+                )
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+
+                if !store.pack.userBlockedSenders.isEmpty {
+                    Text("\(store.pack.userBlockedSenders.count)")
+                        .font(.caption2.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(.red)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color.red.opacity(0.13), in: Capsule())
+                        .contentTransition(.numericText())
+                }
+
+                Spacer()
+
+                Button {
+                    isCommandFocused = false
+                    showBlockSenderAlert = true
+                } label: {
+                    Label("Add", systemImage: "plus")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .foregroundStyle(.red)
+                        .background(Color.red.opacity(0.13), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+
+            if store.pack.userBlockedSenders.isEmpty {
+                Text("Add any sender ID or +972… to silence all future texts immediately (<1 ms, leetspeak-aware).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                VStack(spacing: 8) {
+                    ForEach(store.pack.userBlockedSenders, id: \.self) { sender in
+                        HStack(spacing: 10) {
+                            Image(systemName: "person.crop.circle.badge.xmark")
+                                .font(.subheadline)
+                                .foregroundStyle(.red)
+                            Text(sender)
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+                            Button {
+                                withAnimation(.snappy) {
+                                    store.unblockSender(sender)
+                                }
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Unblock \(sender)")
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(
+                            Color(.tertiarySystemGroupedBackground),
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        )
+                    }
+                }
+            }
+        }
+        .padding(BulkheadMetrics.compactPadding)
+        .background(
+            Color(.secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: BulkheadMetrics.cardCornerRadius, style: .continuous)
+        )
+    }
+
+    // MARK: - Card 4: Rescued Exceptions (Only Shown If User Rescued a Sender)
+
+    private var rescuedExceptionsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Rescued Exceptions", systemImage: "checkmark.shield.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(BulkheadPalette.gaugeEmerald)
+
+            VStack(spacing: 8) {
+                ForEach(store.pack.userAllowedSenders, id: \.self) { sender in
+                    HStack {
+                        Text(sender)
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Button {
+                            withAnimation(.snappy) {
+                                store.removeAllowedSender(sender)
+                            }
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.subheadline)
+                                .foregroundStyle(.tertiary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(
+                        Color(.tertiarySystemGroupedBackground),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
+                }
+            }
+        }
+        .padding(BulkheadMetrics.compactPadding)
+        .background(
+            Color(.secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: BulkheadMetrics.cardCornerRadius, style: .continuous)
+        )
+    }
+
+    // MARK: - Floating Liquid Glass Bottom Command Bar
+
+    private var bottomCommandBar: some View {
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                PasteButton(payloadType: String.self) { items in
+                    guard let raw = items.first else { return }
+                    isCommandFocused = false
+                    store.flagPastedSMS(raw)
+                }
+                .labelStyle(.iconOnly)
+                .buttonBorderShape(.circle)
+                .controlSize(.regular)
+
+                TextField("Tune shield or 'block Sender'…", text: $commandText)
+                    .focused($isCommandFocused)
+                    .font(.subheadline)
+                    .submitLabel(.send)
+                    .onSubmit { handleCommandSubmit() }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .glassEffect(.regular, in: Capsule())
+
+                Button {
+                    handleCommandSubmit()
+                } label: {
+                    Image(systemName: commandText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "sparkles" : "arrow.up")
+                        .font(.subheadline.weight(.bold))
+                        .frame(width: 20, height: 20)
                 }
                 .buttonStyle(.glassProminent)
-                .disabled(store.isDistilling)
-                .glassEffectID("distillBtn", in: glassNS)
+                .accessibilityLabel(commandText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Open AI Tuner" : "Run Command")
+                .glassEffectID("commandAction", in: glassNS)
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
         }
+    }
+
+    private func handleCommandSubmit() {
+        let trimmed = commandText.trimmingCharacters(in: .whitespacesAndNewlines)
+        commandText = ""
+        isCommandFocused = false
+
+        if trimmed.isEmpty {
+            openTuner(with: nil)
+            return
+        }
+
+        // Direct sender block executes instantaneously right on Home (zero chat needed).
+        if let senders = DirectCommandParser.parseBlockSenders(trimmed) {
+            withAnimation(.snappy) {
+                for s in senders {
+                    store.blockSender(s)
+                }
+            }
+            return
+        }
+
+        // Any natural-language filter tuning launches a fresh ephemeral Tuner Sheet.
+        openTuner(with: trimmed)
+    }
+
+    private func openTuner(with initialPrompt: String?) {
+        isCommandFocused = false
+        pendingTunerPrompt = initialPrompt
+        showTunerSheet = true
+    }
+
+    private func statusBanner(text: String, icon: String, color: Color) -> some View {
+        Label(text, systemImage: icon)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(color)
+            .symbolEffect(.pulse, isActive: store.isDistilling)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 4)
     }
 }

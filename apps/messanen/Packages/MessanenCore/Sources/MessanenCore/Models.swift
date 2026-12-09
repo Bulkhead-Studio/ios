@@ -140,6 +140,80 @@ public struct FeedbackRecord: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+public struct PendingReport: Codable, Sendable, Equatable, Identifiable {
+    public var id: UUID
+    public var createdAt: Date
+    public var sender: String
+    public var body: String
+    public var blockSender: Bool
+
+    public init(
+        id: UUID = UUID(),
+        createdAt: Date = Date(),
+        sender: String,
+        body: String,
+        blockSender: Bool = true
+    ) {
+        self.id = id
+        self.createdAt = createdAt
+        self.sender = sender
+        self.body = body
+        self.blockSender = blockSender
+    }
+}
+
+public struct PolicyProposal: Codable, Sendable, Equatable {
+    public var summary: String
+    public var policyMarkdown: String
+    public var compilerPrompt: String
+    public var addBlockSenders: [String]
+    public var addAllowSenders: [String]
+    public var applied: Bool
+
+    public init(
+        summary: String,
+        policyMarkdown: String,
+        compilerPrompt: String,
+        addBlockSenders: [String] = [],
+        addAllowSenders: [String] = [],
+        applied: Bool = false
+    ) {
+        self.summary = summary
+        self.policyMarkdown = policyMarkdown
+        self.compilerPrompt = compilerPrompt
+        self.addBlockSenders = addBlockSenders
+        self.addAllowSenders = addAllowSenders
+        self.applied = applied
+    }
+}
+
+public struct PolicyChatMessage: Identifiable, Codable, Sendable, Equatable {
+    public enum Role: String, Codable, Sendable {
+        case assistant
+        case user
+    }
+
+    public var id: UUID
+    public var role: Role
+    public var text: String
+    public var createdAt: Date
+    public var proposal: PolicyProposal?
+
+    public init(
+        id: UUID = UUID(),
+        role: Role,
+        text: String,
+        createdAt: Date = Date(),
+        proposal: PolicyProposal? = nil
+    ) {
+        self.id = id
+        self.role = role
+        self.text = text
+        self.createdAt = createdAt
+        self.proposal = proposal
+    }
+}
+
 /// Compact, pure-Swift artifact written by the main app and read read-only by ILMessageFilterExtension.
 public struct CompiledPack: Codable, Sendable, Equatable {
     public static let currentSchemaVersion = 1
@@ -147,6 +221,7 @@ public struct CompiledPack: Codable, Sendable, Equatable {
     public var schemaVersion: Int
     public var compiledAt: Date
     public var sourcePrompt: String
+    public var policyMarkdown: String?
     public var modelID: String
     public var gateMode: GateMode
     public var protectOTPs: Bool
@@ -157,7 +232,7 @@ public struct CompiledPack: Codable, Sendable, Equatable {
     public var userAllowedSenders: [String]
     public var userBlockedSenders: [String]
 
-    /// Gemini-compiled high-precision sender lists & regex rules.
+    /// Compiled high-precision sender lists & regex rules.
     public var compiledAllowSenders: [String]
     public var compiledBlockSenders: [String]
     public var rules: [PatternRule]
@@ -169,10 +244,22 @@ public struct CompiledPack: Codable, Sendable, Equatable {
     public var baseExamples: [LabeledExample]
     public var feedbackRecords: [FeedbackRecord]
 
+    public var effectivePolicyMarkdown: String {
+        let trimmed = policyMarkdown?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty {
+            return StarterPack.defaultPolicyMarkdown
+        }
+        if modelID == "starter-bilingual-v1" && trimmed.contains("\"החזרי מס\"") {
+            return StarterPack.defaultPolicyMarkdown
+        }
+        return trimmed
+    }
+
     public init(
         schemaVersion: Int = CompiledPack.currentSchemaVersion,
         compiledAt: Date = Date(),
         sourcePrompt: String,
+        policyMarkdown: String? = nil,
         modelID: String,
         gateMode: GateMode = .standard,
         protectOTPs: Bool = true,
@@ -190,6 +277,7 @@ public struct CompiledPack: Codable, Sendable, Equatable {
         self.schemaVersion = schemaVersion
         self.compiledAt = compiledAt
         self.sourcePrompt = sourcePrompt
+        self.policyMarkdown = policyMarkdown
         self.modelID = modelID
         self.gateMode = gateMode
         self.protectOTPs = protectOTPs
