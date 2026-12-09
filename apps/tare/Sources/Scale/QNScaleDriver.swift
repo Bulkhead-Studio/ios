@@ -1,4 +1,4 @@
-// QNScaleDriver.swift — Shenzhen Yolanda / Qingniu (QN-Scale) Type 1 & Type 2 BLE driver + Jebb 2000 BIA math.
+// QNScaleDriver.swift — Shenzhen Yolanda / Qingniu (QN-Scale) Type 1 & Type 2 BLE driver + BIA math & OLS baseline learning.
 // INVARIANT: Type 1 routes 0x13/0x20 -> FFE3 and 0x02 time -> FFE4; Type 2 routes all writes -> FFF2 with response.
 // WHY: Verified live on Yoleo V63.0 (Telink TLSR8266, FFE0-only) and Renpho/Libra CS20C1 (FFE0 adv -> FFF0 GATT).
 
@@ -40,12 +40,17 @@ final class QNScaleSession: ScaleSession {
     private(set) var macAddress: String?
 
     private static let qnEpochOffset = 946_702_800
+    private let now: @Sendable () -> Date
     private var configWriteUUID: String?
     private var timeWriteUUID: String?
     private var protocolVersion: UInt8 = 0x15
     private var scaleDivisor: Double = 100.0
     private var handshakeSent = false
     private var timeSyncSent = false
+
+    init(now: @escaping @Sendable () -> Date = { Date() }) {
+        self.now = now
+    }
 
     func onCharacteristicDiscovered(
         serviceUUID: String,
@@ -94,7 +99,7 @@ final class QNScaleSession: ScaleSession {
                 ))
                 out.writes.append(ScaleWriteCommand(
                     characteristicUUID: timeWriteUUID ?? cfgUUID,
-                    data: Self.makeTimeFrame(),
+                    data: Self.makeTimeFrame(date: now()),
                     preferResponse: true
                 ))
             }
@@ -104,7 +109,7 @@ final class QNScaleSession: ScaleSession {
                 timeSyncSent = true
                 out.writes.append(ScaleWriteCommand(
                     characteristicUUID: cfgUUID,
-                    data: Self.makeTimeSyncFrame(version: protocolVersion),
+                    data: Self.makeTimeSyncFrame(version: protocolVersion, date: now()),
                     preferResponse: true
                 ))
             }
@@ -380,7 +385,7 @@ enum BodyComposition {
         return BodyMetrics(bmi: bmi, bodyFatPercent: fatPct, leanBodyMassKg: leanKg)
     }
 
-    /// Computes exact percentage-point offset so Poise matches an external baseline (e.g. 6-year Feelfit history).
+    /// Computes exact percentage-point offset so Tare matches an external baseline (e.g. prior Poise / Feelfit history).
     static func calibrationOffset(
         targetFatPercent: Double,
         weightKg: Double,

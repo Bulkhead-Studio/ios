@@ -2,6 +2,7 @@
 // INVARIANT: Uses persistent pending central.connect(peripheral) with RestoreIdentifier — zero background polling/timers.
 // WHY: Stays suspended at 0% CPU between weigh-ins, wakes silently when stepping on the scale, and re-arms on disconnect.
 
+import BulkheadCore
 import Foundation
 @preconcurrency import CoreBluetooth
 import Observation
@@ -26,10 +27,11 @@ final class ScaleEngine: NSObject {
 
     private enum Keys {
         static let restoreID = "studio.bulkhead.tare.central.v2"
-        static let scaleUUID = "poise.scaleUUID.v1"
-        static let scaleMAC = "poise.scaleMAC.v1"
-        static let driverID = "poise.driverID.v2"
-        static let lastSaveEpoch = "poise.lastSaveEpoch.v1"
+        static let scaleUUID = "tare.scaleUUID.v1"
+        static let scaleMAC = "tare.scaleMAC.v1"
+        static let driverID = "tare.driverID.v2"
+        static let lastSaveEpoch = "tare.lastSaveEpoch.v1"
+        static let pendingTargetFat = "tare.pendingTargetFat.v2"
     }
 
     private(set) var phase: Phase = .unpaired
@@ -65,7 +67,7 @@ final class ScaleEngine: NSObject {
         return weighIns[0].weightKg - weighIns[1].weightKg
     }
 
-    /// Suggested calibration offset so Poise matches the most recent external app (e.g. Feelfit) in Apple Health.
+    /// Suggested calibration offset so Tare matches the most recent external app (e.g. Poise / Feelfit) in Apple Health.
     var suggestedExternalCalibration: (sourceName: String, targetFat: Double, newOffset: Double)? {
         guard let ext = audit.latestExternalFat ?? health.loadCachedExternalFat(),
               let diag = lastImpedanceDiagnostic,
@@ -84,14 +86,14 @@ final class ScaleEngine: NSObject {
     /// Pending target fat % to lock automatically on the next barefoot weigh-in when no Ω is cached yet.
     var pendingTargetFatPercent: Double? {
         get {
-            let v = UserDefaults.standard.double(forKey: "poise.pendingTargetFat.v2")
+            let v = UserDefaults.standard.double(forKey: Keys.pendingTargetFat)
             return v > 0 ? v : nil
         }
         set {
             if let v = newValue {
-                UserDefaults.standard.set(v, forKey: "poise.pendingTargetFat.v2")
+                UserDefaults.standard.set(v, forKey: Keys.pendingTargetFat)
             } else {
-                UserDefaults.standard.removeObject(forKey: "poise.pendingTargetFat.v2")
+                UserDefaults.standard.removeObject(forKey: Keys.pendingTargetFat)
             }
         }
     }
@@ -170,7 +172,7 @@ final class ScaleEngine: NSObject {
         let id = UUID()
         let pending = PendingWeighIn(
             id: id,
-            externalUUID: "poise-\(id.uuidString)",
+            externalUUID: "\(BulkheadVessel.tare.rawValue)-\(id.uuidString)",
             date: date,
             weightKg: weightKg,
             impedanceOhm: nil,
@@ -304,7 +306,7 @@ final class ScaleEngine: NSObject {
 
     private func beginBgTaskIfNeeded() {
         guard bgTask == .invalid else { return }
-        bgTask = UIApplication.shared.beginBackgroundTask(withName: "PoiseScaleSync") { [weak self] in
+        bgTask = UIApplication.shared.beginBackgroundTask(withName: "TareScaleSync") { [weak self] in
             Task { @MainActor in self?.endBgTask() }
         }
     }
@@ -374,7 +376,7 @@ final class ScaleEngine: NSObject {
         let id = UUID()
         let pending = PendingWeighIn(
             id: id,
-            externalUUID: "poise-\(id.uuidString)",
+            externalUUID: "\(BulkheadVessel.tare.rawValue)-\(id.uuidString)",
             date: now,
             weightKg: sample.weightKg,
             impedanceOhm: sample.impedanceOhm,

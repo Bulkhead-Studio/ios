@@ -1,18 +1,19 @@
 // TrendChartCard.swift — Multi-metric downsampled monotone Apple Health chart on a Liquid Glass surface.
-// INVARIANT: Charts every Apple Health Body Measurement collected by Poise (Weight, Body Fat, Lean Mass, BMI, Waist).
+// INVARIANT: Charts every Apple Health Body Measurement collected by Tare (Weight, Body Fat, Lean Mass, BMI, Waist).
 // WHY: Bucketing dense HealthKit archives by day/week/month eliminates sub-pixel EKG spikes across multi-year spans.
 
+import BulkheadUI
 import SwiftUI
 import Charts
 
-enum TrendRange: String, CaseIterable, Identifiable {
+enum TrendRange: String, CaseIterable, Identifiable, Sendable {
     case month = "30D"
     case quarter = "90D"
     case all = "All"
     var id: String { rawValue }
 }
 
-enum ChartMetric: String, CaseIterable, Identifiable {
+enum ChartMetric: String, CaseIterable, Identifiable, Sendable {
     case weight
     case bodyFat
     case leanMass
@@ -73,11 +74,11 @@ enum ChartMetric: String, CaseIterable, Identifiable {
     func strokeColor(for colorScheme: ColorScheme, fallbackAccent: Color) -> Color {
         switch self {
         case .weight:
-            return colorScheme == .light ? Color(red: 0.05, green: 0.54, blue: 0.58) : fallbackAccent
+            return colorScheme == .light ? BulkheadPalette.gaugeEmerald : fallbackAccent
         case .bodyFat:
-            return colorScheme == .light ? Color(red: 0.85, green: 0.44, blue: 0.08) : .orange
+            return BulkheadPalette.marineBrass
         case .leanMass:
-            return colorScheme == .light ? Color(red: 0.08, green: 0.58, blue: 0.42) : .mint
+            return BulkheadPalette.gaugeEmerald
         case .bmi:
             return colorScheme == .light ? Color(red: 0.12, green: 0.46, blue: 0.78) : .cyan
         case .waist:
@@ -86,7 +87,7 @@ enum ChartMetric: String, CaseIterable, Identifiable {
     }
 }
 
-struct TrendBucket: Identifiable, Equatable {
+struct TrendBucket: Identifiable, Equatable, Sendable {
     let id: Date
     let date: Date
     let weightKg: Double
@@ -165,8 +166,8 @@ struct TrendChartCard: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .padding(.vertical, BulkheadMetrics.compactPadding)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: BulkheadMetrics.cardCornerRadius + 6, style: .continuous))
         .onChange(of: rawSelectionDate) { _, newDate in
             guard let target = newDate, !plottedPairs.isEmpty else {
                 scrubbedBucket = nil
@@ -353,7 +354,7 @@ struct TrendChartCard: View {
 
     // MARK: - Smart Time-Window Downsampling
 
-    static func downsample(_ weighIns: [HealthWeighIn], metric: ChartMetric, for range: TrendRange) -> [TrendBucket] {
+    nonisolated static func downsample(_ weighIns: [HealthWeighIn], metric: ChartMetric, for range: TrendRange) -> [TrendBucket] {
         let withMetric = weighIns.filter { metric.value(from: $0) != nil }
         guard !withMetric.isEmpty else { return [] }
         let cal = Calendar.current

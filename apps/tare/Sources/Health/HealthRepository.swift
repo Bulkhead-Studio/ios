@@ -1,8 +1,9 @@
 // HealthRepository.swift — Apple Health single source of truth for all supported Body Measurements.
 // INVARIANT: Supports strictly Apple Health Body Measurements (Weight, Body Fat %, Lean Mass, BMI, Waist, Height);
 // locked-screen background writes NEVER execute HKQuery (reads fail with Code=6 when encrypted).
-// WHY: Keeps Apple Health authoritative, supports linking manual Waist to weigh-ins, and atomically deletes Poise entries.
+// WHY: Keeps Apple Health authoritative across Tare/Poise/Feelfit history, links manual Waist to weigh-ins, and atomically deletes Tare entries.
 
+import BulkheadCore
 import Foundation
 import HealthKit
 import UserNotifications
@@ -16,7 +17,7 @@ struct HealthWeighIn: Identifiable, Equatable, Sendable {
     let leanMassKg: Double?
     let waistCm: Double?
     let sourceName: String
-    let isOwnedByPoise: Bool
+    let isOwnedByTare: Bool
     let capturedInBackground: Bool
     let ownedSampleUUIDs: [UUID]
     let externalUUID: String?
@@ -78,12 +79,12 @@ final class HealthRepository: @unchecked Sendable {
     private var observerQuery: HKObserverQuery?
 
     private enum Keys {
-        static let profile = "poise.profile.v2"
-        static let bgUUIDs = "poise.bgExternalUUIDs.v2"
-        static let pending = "poise.pendingWrites.v2"
-        static let lastImpedance = "poise.lastImpedanceOhm.v2"
-        static let lastImpedanceWeight = "poise.lastImpedanceWeightKg.v2"
-        static let cachedExternalFat = "poise.cachedExternalFat.v2"
+        static let profile = "tare.profile.v2"
+        static let bgUUIDs = "tare.bgExternalUUIDs.v2"
+        static let pending = "tare.pendingWrites.v2"
+        static let lastImpedance = "tare.lastImpedanceOhm.v2"
+        static let lastImpedanceWeight = "tare.lastImpedanceWeightKg.v2"
+        static let cachedExternalFat = "tare.cachedExternalFat.v2"
     }
 
     var isAvailable: Bool { HKHealthStore.isHealthDataAvailable() }
@@ -316,7 +317,7 @@ final class HealthRepository: @unchecked Sendable {
         async let waistSamples = querySamples(type: waistType, limit: HKObjectQueryNoLimit)
 
         let (weights, fats, bmis, leans, waists) = await (massSamples, fatSamples, bmiSamples, leanSamples, waistSamples)
-        let ownBundleID = Bundle.main.bundleIdentifier ?? "studio.bulkhead.tare"
+        let ownBundleID = Bundle.main.bundleIdentifier ?? "studio.bulkhead.dev.tare"
         let bgSet = loadBackgroundExternalUUIDs()
 
         func index(_ samples: [HKQuantitySample]) -> (byExt: [String: HKQuantitySample], bySource: [String: [HKQuantitySample]], all: [HKQuantitySample]) {
@@ -367,7 +368,7 @@ final class HealthRepository: @unchecked Sendable {
         }
         var waistForWeightUUID: [UUID: HKQuantitySample] = [:]
         for ws in dedupWaists {
-            // Exact externalUUID match first (Poise-attached waist).
+            // Exact externalUUID match first (supports Tare and legacy Poise attached waist records).
             if let ext = ws.metadata?[HKMetadataKeyExternalUUID] as? String,
                let exactW = weights.first(where: { ($0.metadata?[HKMetadataKeyExternalUUID] as? String) == ext }) {
                 waistForWeightUUID[exactW.uuid] = ws
@@ -422,7 +423,7 @@ final class HealthRepository: @unchecked Sendable {
                 leanMassKg: leanVal,
                 waistCm: waistVal,
                 sourceName: source.name,
-                isOwnedByPoise: isOwn,
+                isOwnedByTare: isOwn,
                 capturedInBackground: extID.map { bgSet.contains($0) } ?? false,
                 ownedSampleUUIDs: ownedUUIDs,
                 externalUUID: extID
@@ -474,8 +475,8 @@ final class HealthRepository: @unchecked Sendable {
                 bmi: p.bmi,
                 leanMassKg: p.leanMassKg,
                 waistCm: p.waistCm,
-                sourceName: "Poise",
-                isOwnedByPoise: true,
+                sourceName: BulkheadVessel.tare.displayName,
+                isOwnedByTare: true,
                 capturedInBackground: p.capturedInBackground,
                 ownedSampleUUIDs: [],
                 externalUUID: p.externalUUID
@@ -484,11 +485,6 @@ final class HealthRepository: @unchecked Sendable {
 
         rows.sort { $0.date > $1.date }
         saveCachedExternalFat(latestExtFat)
-
-        // Remove any temporary research snapshot file left from earlier debug builds.
-        if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
-            try? FileManager.default.removeItem(at: docs.appendingPathComponent("health-research.json"))
-        }
 
         let sourceStats = sourceAccum
             .map { HealthSourceStats(name: $0.key, weightCount: $0.value.weights, fatCount: $0.value.fats, waistCount: $0.value.waists, earliestDate: $0.value.earliest, latestDate: $0.value.latest) }
@@ -509,7 +505,7 @@ final class HealthRepository: @unchecked Sendable {
     // MARK: - Atomic Delete
 
     func deleteOwnedWeighIn(_ entry: HealthWeighIn) async -> Bool {
-        guard isAvailable, entry.isOwnedByPoise else { return false }
+        guard isAvailable, entry.isOwnedByTare else { return false }
 
         if let ext = entry.externalUUID {
             removePending(externalUUID: ext)
@@ -549,7 +545,7 @@ final class HealthRepository: @unchecked Sendable {
         content.sound = .default
 
         let req = UNNotificationRequest(
-            identifier: "poise-\(pending.id.uuidString)",
+            identifier: "\(BulkheadVessel.tare.rawValue)-\(pending.id.uuidString)",
             content: content,
             trigger: nil
         )

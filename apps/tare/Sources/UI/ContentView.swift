@@ -2,6 +2,7 @@
 // INVARIANT: Liquid Glass stays on hero dial, trend card, and floating chrome; static timestamps only.
 // WHY: Single-source-of-truth HealthKit view with manual Waist attachment and full chartable Apple Health metrics.
 
+import BulkheadUI
 import SwiftUI
 
 struct ContentView: View {
@@ -65,12 +66,12 @@ struct ContentView: View {
 
     private var accentColor: Color {
         switch engine.phase {
-        case .synced: return .mint
+        case .synced: return BulkheadPalette.gaugeEmerald
         case .measuring, .connecting: return .cyan
         case .pairing: return .blue
-        case .armed: return .teal
-        case .syncFailed, .bluetoothOff, .unauthorized: return .orange
-        case .unpaired: return .indigo
+        case .armed: return BulkheadPalette.gaugeEmerald
+        case .syncFailed, .bluetoothOff, .unauthorized: return BulkheadPalette.marineBrass
+        case .unpaired: return BulkheadPalette.hullSteel
         }
     }
 
@@ -136,7 +137,7 @@ struct ContentView: View {
                     onOpenHistory: { showHistory = true }
                 )
                 .padding(.horizontal, 20)
-                .padding(.bottom, 14)
+                .padding(.bottom, BulkheadMetrics.compactPadding)
             }
         }
         .animation(.spring(duration: 0.45, bounce: 0.22), value: engine.phase)
@@ -156,7 +157,9 @@ struct ContentView: View {
             SettingsSheet()
         }
         .task {
-            await engine.bootstrapOnActive()
+            if !TareRuntime.isRunningUnitTests {
+                await engine.bootstrapOnActive()
+            }
         }
     }
 
@@ -184,8 +187,8 @@ struct ContentView: View {
     // MARK: - Floating Liquid Glass Chrome
 
     private var topBar: some View {
-        GlassEffectContainer(spacing: 10) {
-            HStack(spacing: 10) {
+        GlassEffectContainer(spacing: BulkheadMetrics.glassGroupSpacing) {
+            HStack(spacing: BulkheadMetrics.glassGroupSpacing) {
                 HStack(spacing: 7) {
                     Image(systemName: statusIcon)
                         .font(.system(size: 13, weight: .semibold))
@@ -235,7 +238,7 @@ struct ContentView: View {
 
                         if engine.suggestedExternalCalibration != nil {
                             Circle()
-                                .fill(.mint)
+                                .fill(BulkheadPalette.gaugeEmerald)
                                 .frame(width: 8, height: 8)
                                 .offset(x: -5, y: 6)
                         }
@@ -286,7 +289,7 @@ struct ContentView: View {
                                         .font(.system(size: 12, weight: .semibold, design: .rounded))
                                         .monospacedDigit()
                                 }
-                                .foregroundStyle(delta <= 0 ? .mint : .secondary)
+                                .foregroundStyle(delta <= 0 ? BulkheadPalette.gaugeEmerald : .secondary)
                             }
 
                             if let label = displayedDateLabel {
@@ -317,7 +320,7 @@ struct ContentView: View {
                     icon: "percent",
                     label: "Body Fat",
                     value: String(format: "%.1f%%", fat),
-                    tint: .orange
+                    tint: BulkheadPalette.marineBrass
                 )
             }
 
@@ -326,7 +329,7 @@ struct ContentView: View {
                     icon: "figure.strengthtraining.traditional",
                     label: "Lean Mass",
                     value: String(format: "%.1f kg", lean),
-                    tint: .mint
+                    tint: BulkheadPalette.gaugeEmerald
                 )
             } else if let bmi = displayedBMI {
                 metricColumn(

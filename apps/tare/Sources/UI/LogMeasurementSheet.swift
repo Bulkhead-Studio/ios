@@ -1,6 +1,6 @@
 // LogMeasurementSheet.swift — Minimal manual entry for Apple Health Body Measurements linked to a weigh-in.
 // INVARIANT: Only accepts Apple Health-native Body Measurements (Weight, Body Fat %, Waist cm) linked by timestamp/externalUUID.
-// WHY: Keeps Poise focused as a clean Apple Health input bridge rather than a separate health database.
+// WHY: Keeps Tare focused as a clean Apple Health input bridge rather than a separate health database.
 
 import SwiftUI
 
