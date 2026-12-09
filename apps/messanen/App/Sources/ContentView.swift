@@ -2,6 +2,8 @@
 // Uses native .buttonStyle(.glass) / .glassProminent inside GlassEffectContainer,
 // numericText transitions, symbolEffect motion, and crisp Light + Dark adaptive surfaces.
 
+import BulkheadCore
+import BulkheadUI
 import MessanenCore
 import SwiftUI
 
@@ -24,7 +26,7 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: BulkheadMetrics.compactPadding) {
                     headerBar
 
                     metricRibbon
@@ -41,7 +43,7 @@ struct ContentView: View {
                     } else if let status = store.statusMessage {
                         Label(status, systemImage: store.isDistilling ? "sparkles" : "checkmark.circle.fill")
                             .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(store.isDistilling ? BulkheadPalette.hullSteel : BulkheadPalette.gaugeEmerald)
                             .symbolEffect(.pulse, isActive: store.isDistilling)
                             .padding(.horizontal, 4)
                     }
@@ -91,11 +93,11 @@ struct ContentView: View {
     private var headerBar: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 1) {
-                Text("Messanen")
+                Text(BulkheadVessel.messanen.displayName)
                     .font(.title2.weight(.bold))
                 Text("מסנן")
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(BulkheadPalette.hullSteel)
             }
 
             Spacer()
@@ -116,7 +118,7 @@ struct ContentView: View {
                         .symbolEffect(.bounce, value: store.pack.gateMode)
                     }
                     .buttonStyle(.glass)
-                    .tint(store.pack.gateMode == .strictVault ? Color.accentColor : nil)
+                    .tint(store.pack.gateMode == .strictVault ? BulkheadPalette.marineBrass : nil)
                     .glassEffectID("gateMode", in: glassNS)
 
                     Button {
@@ -136,7 +138,7 @@ struct ContentView: View {
     // MARK: - Live Metric Ribbon (Icon-First, Zero Prose)
 
     private var metricRibbon: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: BulkheadMetrics.compactPadding) {
             metricItem(icon: "line.3.horizontal.decrease", value: "\(store.pack.rules.count)", unit: "rules")
             metricItem(icon: "checkmark.seal", value: "\(store.cvAccuracyPercent)%", unit: "CV")
             metricItem(icon: "brain.head.profile", value: "\(store.pack.feedbackRecords.count)", unit: "taught")
@@ -195,7 +197,7 @@ struct ContentView: View {
                 .padding(10)
                 .background(
                     Color(.secondarySystemGroupedBackground),
-                    in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    in: RoundedRectangle(cornerRadius: BulkheadMetrics.cardCornerRadius, style: .continuous)
                 )
         }
     }
@@ -231,8 +233,8 @@ struct ContentView: View {
     // MARK: - Bottom Liquid Glass Action Bar
 
     private var floatingActionBar: some View {
-        GlassEffectContainer(spacing: 12) {
-            HStack(spacing: 12) {
+        GlassEffectContainer(spacing: BulkheadMetrics.glassGroupSpacing) {
+            HStack(spacing: BulkheadMetrics.glassGroupSpacing) {
                 Button {
                     isPromptFocused = false
                     showTestSheet = true

@@ -1,7 +1,0 @@
-// Copy to Config/LocalSigning.xcconfig (gitignored) and fill in your personal signing values.
-// Never commit LocalSigning.xcconfig or real Team IDs to Git.
-
-DEVELOPMENT_TEAM = YOUR_TEAM_ID
-MESSANEN_BUNDLE_ID_PREFIX = com.yourdomain.messanen
-MESSANEN_APP_GROUP = group.$(MESSANEN_BUNDLE_ID_PREFIX)
-CODE_SIGN_STYLE = Automatic

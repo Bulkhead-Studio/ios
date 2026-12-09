@@ -11,7 +11,7 @@ final class MessageFilterExtension: ILMessageFilterExtension {}
 extension MessageFilterExtension: ILMessageFilterQueryHandling, ILMessageFilterCapabilitiesQueryHandling {
     private static var appGroupID: String {
         (Bundle.main.object(forInfoDictionaryKey: "MessanenAppGroup") as? String)
-            ?? "group.com.example.messanen"
+            ?? "group.studio.bulkhead.dev.messanen"
     }
 
     func handle(

@@ -1,6 +1,6 @@
 name: Messanen
 options:
-  bundleIdPrefix: com.example.messanen
+  bundleIdPrefix: $(BULKHEAD_BUNDLE_ID_PREFIX)
   deploymentTarget:
     iOS: "26.0"
   createIntermediateGroups: true
@@ -13,16 +13,15 @@ configFiles:
 packages:
   MessanenCore:
     path: Packages/MessanenCore
+  BulkheadCore:
+    path: ../../packages/BulkheadCore
+  BulkheadUI:
+    path: ../../packages/BulkheadUI
 
 settings:
   base:
-    SWIFT_VERSION: "6.0"
-    IPHONEOS_DEPLOYMENT_TARGET: "26.0"
-    SWIFT_STRICT_CONCURRENCY: complete
-    ENABLE_USER_SCRIPT_SANDBOXING: YES
     MARKETING_VERSION: "1.0.0"
-    CURRENT_PROJECT_VERSION: "4"
-    CODE_SIGN_STYLE: Automatic
+    CURRENT_PROJECT_VERSION: "6"
 
 targets:
   Messanen:
@@ -37,6 +36,10 @@ targets:
     dependencies:
       - package: MessanenCore
         product: MessanenCore
+      - package: BulkheadCore
+        product: BulkheadCore
+      - package: BulkheadUI
+        product: BulkheadUI
       - target: MessanenFilter
         embed: true
       - target: MessanenControls
@@ -93,6 +96,8 @@ targets:
     dependencies:
       - package: MessanenCore
         product: MessanenCore
+      - package: BulkheadUI
+        product: BulkheadUI
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(MESSANEN_BUNDLE_ID_PREFIX).controls
@@ -116,6 +121,8 @@ targets:
     dependencies:
       - package: MessanenCore
         product: MessanenCore
+      - package: BulkheadUI
+        product: BulkheadUI
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(MESSANEN_BUNDLE_ID_PREFIX).reporter

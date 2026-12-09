@@ -1,6 +1,7 @@
 // Native iOS Settings sheet: Gate Policy, SOTA Gemini Distiller selector, Keychain API key,
 // Learned Corrections list, Messages & Control Center activation, and Privacy proof.
 
+import BulkheadUI
 import MessanenCore
 import SwiftUI
 
@@ -59,7 +60,7 @@ struct SettingsSheet: View {
                         if keySavedNotice {
                             Label("Saved", systemImage: "checkmark.circle.fill")
                                 .font(.caption)
-                                .foregroundStyle(.green)
+                                .foregroundStyle(BulkheadPalette.gaugeEmerald)
                         }
                     }
                 } header: {
@@ -73,7 +74,7 @@ struct SettingsSheet: View {
                         ForEach(store.pack.feedbackRecords.reversed()) { rec in
                             HStack(alignment: .top, spacing: 10) {
                                 Image(systemName: rec.desiredAction == .junk ? "hand.raised.fill" : "checkmark.shield.fill")
-                                    .foregroundStyle(rec.desiredAction == .junk ? .red : .green)
+                                    .foregroundStyle(rec.desiredAction == .junk ? .red : BulkheadPalette.gaugeEmerald)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(rec.sender.isEmpty ? "Unknown" : rec.sender)
                                         .font(.subheadline.weight(.semibold))
@@ -93,13 +94,25 @@ struct SettingsSheet: View {
                     }
                 }
 
-                Section("iOS Integration") {
-                    Label("Messages -> Unknown & Spam -> Text Message Filter -> Messanen", systemImage: "message.badge.filled.fill")
+                Section {
+                    Label("1. Settings -> Apps -> Messages -> Unknown & Spam -> Text Message Filter -> Messanen", systemImage: "message.badge.filled.fill")
                         .font(.footnote)
-                    Label("Phone -> SMS/Call Reporting -> Messanen (in-Messages Report sheet)", systemImage: "exclamationmark.bubble.fill")
+                    Label("2. Settings -> Apps -> Phone -> SMS/Call Reporting -> Messanen", systemImage: "exclamationmark.bubble.fill")
                         .font(.footnote)
-                    Label("Control Center -> Add Control -> Messanen (Teach Spam / Teach Allow / Vault)", systemImage: "switch.2")
+                    Label("3. Control Center -> Add Control -> Messanen", systemImage: "switch.2")
                         .font(.footnote)
+
+                    Button {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url)
+                        }
+                    } label: {
+                        Label("Open iOS Settings", systemImage: "gear")
+                    }
+                } header: {
+                    Text("iOS Setup")
+                } footer: {
+                    Text("Apple restricts apps to opening their own Settings page (no public deep link directly into Messages -> Unknown & Spam).")
                 }
 
                 Section("Privacy") {
