@@ -1,0 +1,370 @@
+// ContainerFileStore — Coordinated atomic JSON storage for the Bulkhead iCloud Ubiquity Container.
+// INVARIANT: All reads and writes go through NSFileCoordinator + atomic replacement so iPhone
+// Knurl and Mac telegraph-mcp never observe partial writes or clobber concurrent files.
+// WHY: Single zero-server persistence seam bridging iOS HealthKit deltas and Mac MCP agents.
+
+import Foundation
+import BulkheadCore
+#if canImport(HealthKit)
+import HealthKit
+#endif
+
+public enum ContainerStoreError: Error, LocalizedError, Sendable {
+    case coordinationFailed(String)
+    case invalidWorkoutID(String)
+    case workoutNotFound(UUID)
+
+    public var errorDescription: String? {
+        switch self {
+        case .coordinationFailed(let reason): return "File coordination failed: \(reason)"
+        case .invalidWorkoutID(let raw): return "Invalid workout UUID: \(raw)"
+        case .workoutNotFound(let id): return "Planned workout not found: \(id.uuidString)"
+        }
+    }
+}
+
+public protocol HealthContainerStore: Sendable {
+    var rootURL: URL { get }
+    func saveWorkout(_ workout: WorkoutDeltaRecord) throws
+    func loadWorkouts(since: Date?, activityType: String?, limit: Int?) throws -> [WorkoutDeltaRecord]
+    func saveDailySummary(_ summary: DailyHealthSummary) throws
+    func loadDailySummaries(days: Int?, exactDay: String?) throws -> [DailyHealthSummary]
+    func saveSyncStatus(_ status: SyncStatusRecord) throws
+    func loadSyncStatus() throws -> SyncStatusRecord?
+    func savePlannedWorkout(_ plan: PlannedWatchWorkout) throws
+    func loadPlannedWorkouts(status: PlannedWorkoutStatus?) throws -> [PlannedWatchWorkout]
+    func loadPlannedWorkout(id: UUID) throws -> PlannedWatchWorkout?
+    func deletePlannedWorkout(id: UUID) throws
+}
+
+public final class CoordinatedContainerFileStore: HealthContainerStore, @unchecked Sendable {
+    public let rootURL: URL
+    private let fileManager: FileManager
+
+    public init(rootURL: URL, fileManager: FileManager = .default) {
+        self.rootURL = rootURL
+        self.fileManager = fileManager
+    }
+
+    /// Resolves the iCloud Ubiquity Container's Documents directory when available, falling back
+    /// cleanly to a local Application Support directory when iCloud is unavailable (e.g. Simulator).
+    public static func resolveDefaultContainerURL(
+        ubiquityContainerIdentifier: String? = nil,
+        fallbackAppFolderName: String = "BulkheadKnurl"
+    ) -> (url: URL, isICloudBacked: Bool) {
+        if let ubiquityURL = FileManager.default.url(forUbiquityContainerIdentifier: ubiquityContainerIdentifier) {
+            return (ubiquityURL.appendingPathComponent("Documents", isDirectory: true), true)
+        }
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return (appSupport.appendingPathComponent(fallbackAppFolderName, isDirectory: true), false)
+    }
+
+    #if os(macOS)
+    /// Discovers an existing Knurl iCloud Ubiquity Container on macOS under `~/Library/Mobile Documents/`.
+    public static func discoverMacOSUbiquityContainerURL(
+        preferredContainerID: String? = nil,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> URL? {
+        let mobileDocs = homeDirectory
+            .appendingPathComponent("Library", isDirectory: true)
+            .appendingPathComponent("Mobile Documents", isDirectory: true)
+        let fm = FileManager.default
+
+        if let preferredContainerID {
+            let folderName = preferredContainerID.replacingOccurrences(of: ".", with: "~")
+            let candidate = mobileDocs
+                .appendingPathComponent(folderName, isDirectory: true)
+                .appendingPathComponent("Documents", isDirectory: true)
+            if fm.fileExists(atPath: candidate.path) {
+                return candidate
+            }
+        }
+
+        if let entries = try? fm.contentsOfDirectory(atPath: mobileDocs.path) {
+            let knurlFolders = entries
+                .filter { $0.hasPrefix("iCloud~") && $0.lowercased().hasSuffix("~knurl") }
+                .sorted()
+            if let match = knurlFolders.first {
+                return mobileDocs
+                    .appendingPathComponent(match, isDirectory: true)
+                    .appendingPathComponent("Documents", isDirectory: true)
+            }
+        }
+
+        return nil
+    }
+    #endif
+
+    // MARK: - Workouts
+
+    public func saveWorkout(_ workout: WorkoutDeltaRecord) throws {
+        let dir = directoryURL(BulkheadContainerLayout.workoutsDirectory)
+        let day = BulkheadHealthCodec.dayString(from: workout.start)
+        let fileURL = dir.appendingPathComponent("\(day)_\(workout.externalUUID.uuidString.lowercased()).json")
+        try writeJSON(workout, to: fileURL)
+    }
+
+    public func loadWorkouts(since: Date? = nil, activityType: String? = nil, limit: Int? = nil) throws -> [WorkoutDeltaRecord] {
+        let dir = directoryURL(BulkheadContainerLayout.workoutsDirectory)
+        let files = try listJSONFiles(in: dir)
+        let decoder = BulkheadHealthCodec.makeDecoder()
+        let normalizedActivity = activityType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        var records: [WorkoutDeltaRecord] = []
+        records.reserveCapacity(files.count)
+        for file in files {
+            if let data = try readData(from: file),
+               let record = try? decoder.decode(WorkoutDeltaRecord.self, from: data) {
+                if let since, record.start < since { continue }
+                if let normalizedActivity, !normalizedActivity.isEmpty,
+                   record.activityType.lowercased() != normalizedActivity {
+                    continue
+                }
+                records.append(record)
+            }
+        }
+
+        records.sort { $0.start > $1.start }
+        if let limit, limit > 0, records.count > limit {
+            return Array(records.prefix(limit))
+        }
+        return records
+    }
+
+    // MARK: - Daily Summaries
+
+    public func saveDailySummary(_ summary: DailyHealthSummary) throws {
+        let dir = directoryURL(BulkheadContainerLayout.dailyMetricsDirectory)
+        let fileURL = dir.appendingPathComponent("\(summary.day).json")
+        try writeJSON(summary, to: fileURL)
+    }
+
+    public func loadDailySummaries(days: Int? = nil, exactDay: String? = nil) throws -> [DailyHealthSummary] {
+        let dir = directoryURL(BulkheadContainerLayout.dailyMetricsDirectory)
+        let decoder = BulkheadHealthCodec.makeDecoder()
+
+        if let exactDay, !exactDay.isEmpty {
+            let fileURL = dir.appendingPathComponent("\(exactDay).json")
+            guard let data = try readData(from: fileURL) else { return [] }
+            return [try decoder.decode(DailyHealthSummary.self, from: data)]
+        }
+
+        let files = try listJSONFiles(in: dir)
+        var summaries: [DailyHealthSummary] = []
+        summaries.reserveCapacity(files.count)
+        for file in files {
+            if let data = try readData(from: file),
+               let summary = try? decoder.decode(DailyHealthSummary.self, from: data) {
+                summaries.append(summary)
+            }
+        }
+        summaries.sort { $0.day > $1.day }
+        if let days, days > 0, summaries.count > days {
+            return Array(summaries.prefix(days))
+        }
+        return summaries
+    }
+
+    // MARK: - Sync Status
+
+    public func saveSyncStatus(_ status: SyncStatusRecord) throws {
+        let dir = directoryURL(BulkheadContainerLayout.syncStateDirectory)
+        let fileURL = dir.appendingPathComponent(BulkheadContainerLayout.syncStatusFilename)
+        try writeJSON(status, to: fileURL)
+    }
+
+    public func loadSyncStatus() throws -> SyncStatusRecord? {
+        let fileURL = directoryURL(BulkheadContainerLayout.syncStateDirectory)
+            .appendingPathComponent(BulkheadContainerLayout.syncStatusFilename)
+        guard let data = try readData(from: fileURL) else { return nil }
+        return try BulkheadHealthCodec.makeDecoder().decode(SyncStatusRecord.self, from: data)
+    }
+
+    // MARK: - Planned Workouts Inbox
+
+    public func savePlannedWorkout(_ plan: PlannedWatchWorkout) throws {
+        let dir = directoryURL(BulkheadContainerLayout.plannedWorkoutsDirectory)
+        let fileURL = dir.appendingPathComponent("\(plan.id.uuidString.lowercased()).json")
+        try writeJSON(plan, to: fileURL)
+    }
+
+    public func loadPlannedWorkouts(status: PlannedWorkoutStatus? = nil) throws -> [PlannedWatchWorkout] {
+        let dir = directoryURL(BulkheadContainerLayout.plannedWorkoutsDirectory)
+        let files = try listJSONFiles(in: dir)
+        let decoder = BulkheadHealthCodec.makeDecoder()
+
+        var plans: [PlannedWatchWorkout] = []
+        plans.reserveCapacity(files.count)
+        for file in files {
+            if let data = try readData(from: file),
+               let plan = try? decoder.decode(PlannedWatchWorkout.self, from: data) {
+                if let status, plan.status != status { continue }
+                plans.append(plan)
+            }
+        }
+        plans.sort { $0.scheduledFor < $1.scheduledFor }
+        return plans
+    }
+
+    public func loadPlannedWorkout(id: UUID) throws -> PlannedWatchWorkout? {
+        let fileURL = directoryURL(BulkheadContainerLayout.plannedWorkoutsDirectory)
+            .appendingPathComponent("\(id.uuidString.lowercased()).json")
+        guard let data = try readData(from: fileURL) else { return nil }
+        return try BulkheadHealthCodec.makeDecoder().decode(PlannedWatchWorkout.self, from: data)
+    }
+
+    public func deletePlannedWorkout(id: UUID) throws {
+        let fileURL = directoryURL(BulkheadContainerLayout.plannedWorkoutsDirectory)
+            .appendingPathComponent("\(id.uuidString.lowercased()).json")
+        guard fileManager.fileExists(atPath: fileURL.path) else { return }
+
+        var coordinatorError: NSError?
+        var deleteError: Error?
+        let coordinator = NSFileCoordinator()
+        coordinator.coordinate(writingItemAt: fileURL, options: .forDeleting, error: &coordinatorError) { coordinatedURL in
+            do {
+                try fileManager.removeItem(at: coordinatedURL)
+            } catch {
+                deleteError = error
+            }
+        }
+        if let coordinatorError { throw ContainerStoreError.coordinationFailed(coordinatorError.localizedDescription) }
+        if let deleteError { throw deleteError }
+    }
+
+    // MARK: - Coordinated Primitives
+
+    private func directoryURL(_ relativePath: String) -> URL {
+        rootURL.appendingPathComponent(relativePath, isDirectory: true)
+    }
+
+    private func listJSONFiles(in directory: URL) throws -> [URL] {
+        guard fileManager.fileExists(atPath: directory.path) else { return [] }
+        let items = try fileManager.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        )
+        return items.filter { $0.pathExtension.lowercased() == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    private func writeJSON<T: Encodable>(_ value: T, to fileURL: URL) throws {
+        let data = try BulkheadHealthCodec.makeEncoder().encode(value)
+        let parent = fileURL.deletingLastPathComponent()
+        try fileManager.createDirectory(at: parent, withIntermediateDirectories: true)
+
+        var coordinatorError: NSError?
+        var writeError: Error?
+        let coordinator = NSFileCoordinator()
+        coordinator.coordinate(writingItemAt: fileURL, options: .forReplacing, error: &coordinatorError) { coordinatedURL in
+            do {
+                try data.write(to: coordinatedURL, options: [.atomic])
+            } catch {
+                writeError = error
+            }
+        }
+        if let coordinatorError { throw ContainerStoreError.coordinationFailed(coordinatorError.localizedDescription) }
+        if let writeError { throw writeError }
+    }
+
+    private func readData(from fileURL: URL) throws -> Data? {
+        guard fileManager.fileExists(atPath: fileURL.path) else { return nil }
+        var coordinatorError: NSError?
+        var readError: Error?
+        var result: Data?
+        let coordinator = NSFileCoordinator()
+        coordinator.coordinate(readingItemAt: fileURL, options: [], error: &coordinatorError) { coordinatedURL in
+            do {
+                result = try Data(contentsOf: coordinatedURL)
+            } catch {
+                readError = error
+            }
+        }
+        if let coordinatorError { throw ContainerStoreError.coordinationFailed(coordinatorError.localizedDescription) }
+        if let readError { throw readError }
+        return result
+    }
+}
+
+// MARK: - Device-Local Query Anchor Persistence
+
+/// Persists opaque anchor blobs per sample type locally on device (never synced to iCloud).
+/// INVARIANT: Files use `.completeFileProtectionUntilFirstUserAuthentication` on iOS so background
+/// HealthKit observer wakes can always load/save anchors after first device unlock.
+public protocol AnchorStore: Sendable {
+    func loadAnchorData(forKey key: String) throws -> Data?
+    func saveAnchorData(_ data: Data, forKey key: String) throws
+    func clearAnchor(forKey key: String) throws
+}
+
+public final class FileAnchorStore: AnchorStore, @unchecked Sendable {
+    private let directoryURL: URL
+    private let fileManager: FileManager
+
+    public init(directoryURL: URL, fileManager: FileManager = .default) {
+        self.directoryURL = directoryURL
+        self.fileManager = fileManager
+    }
+
+    public func loadAnchorData(forKey key: String) throws -> Data? {
+        let url = fileURL(forKey: key)
+        guard fileManager.fileExists(atPath: url.path) else { return nil }
+        return try Data(contentsOf: url)
+    }
+
+    public func saveAnchorData(_ data: Data, forKey key: String) throws {
+        try fileManager.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+        let url = fileURL(forKey: key)
+        #if os(iOS) || os(watchOS)
+        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        #else
+        try data.write(to: url, options: [.atomic])
+        #endif
+    }
+
+    public func clearAnchor(forKey key: String) throws {
+        let url = fileURL(forKey: key)
+        if fileManager.fileExists(atPath: url.path) {
+            try fileManager.removeItem(at: url)
+        }
+    }
+
+    private func fileURL(forKey key: String) -> URL {
+        let safe = key.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression)
+        return directoryURL.appendingPathComponent("\(safe).anchor")
+    }
+}
+
+public final class InMemoryAnchorStore: AnchorStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String: Data] = [:]
+
+    public init() {}
+
+    public func loadAnchorData(forKey key: String) throws -> Data? {
+        lock.withLock { storage[key] }
+    }
+
+    public func saveAnchorData(_ data: Data, forKey key: String) throws {
+        lock.withLock { storage[key] = data }
+    }
+
+    public func clearAnchor(forKey key: String) throws {
+        lock.withLock { _ = storage.removeValue(forKey: key) }
+    }
+}
+
+#if canImport(HealthKit)
+public extension AnchorStore {
+    func loadQueryAnchor(forKey key: String) throws -> HKQueryAnchor? {
+        guard let data = try loadAnchorData(forKey: key) else { return nil }
+        return try NSKeyedUnarchiver.unarchivedObject(ofClass: HKQueryAnchor.self, from: data)
+    }
+
+    func saveQueryAnchor(_ anchor: HKQueryAnchor, forKey key: String) throws {
+        let data = try NSKeyedArchiver.archivedData(withRootObject: anchor, requiringSecureCoding: true)
+        try saveAnchorData(data, forKey: key)
+    }
+}
+#endif

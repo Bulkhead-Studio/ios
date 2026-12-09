@@ -26,7 +26,19 @@ public enum BulkheadContainerLayout: Sendable {
     public static let workoutsDirectory = "workouts"
     public static let dailyMetricsDirectory = "daily"
     public static let plannedWorkoutsDirectory = "inbox/planned-workouts"
+    public static let syncStateDirectory = "sync"
+    public static let syncStatusFilename = "status.json"
     public static let routinesDirectory = "strength/routines"
     public static let strengthLogsDirectory = "strength/logs"
+    public static let cloudKitZoneName = "KnurlBridgeZone"
+    public static let cloudKitPlanRecordType = "PlannedWatchWorkout"
+    public static let backgroundRefreshTaskIdentifier = "studio.bulkhead.knurl.refresh"
     public static let schemaVersion = 1
+
+    public static func ubiquityContainerIdentifier(
+        bundlePrefix: String = "studio.bulkhead.dev",
+        vessel: BulkheadVessel = .knurl
+    ) -> String {
+        "iCloud.\(bundlePrefix).\(vessel.rawValue)"
+    }
 }
