@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" role="img" aria-labelledby="banner-title banner-desc">
+  <title id="banner-title">Knurl — Bulkhead Studio</title>
+  <desc id="banner-desc">Knurl — HealthKit delta sync, Watch WorkoutKit and private webhooks.</desc>
+  <defs>
+    <linearGradient id="surface" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#11151B"/>
+      <stop offset="100%" stop-color="#090C10"/>
+    </linearGradient>
+    <radialGradient id="aura" gradientUnits="userSpaceOnUse" cx="1040" cy="160" r="210">
+      <stop offset="0%" stop-color="#5AC89B" stop-opacity="0.16"/>
+      <stop offset="55%" stop-color="#C99D54" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#3F9972" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="metal" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ECEFF4"/>
+      <stop offset="100%" stop-color="#B9C2CE"/>
+    </linearGradient>
+    <linearGradient id="emerald" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#5AC89B"/>
+      <stop offset="100%" stop-color="#3F9972"/>
+    </linearGradient>
+    <linearGradient id="brass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#DFB66D"/>
+      <stop offset="100%" stop-color="#C99D54"/>
+    </linearGradient>
+    <mask id="knurlCut" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <rect width="1024" height="1024" fill="white"/>
+      <!-- Precision dial well -->
+      <circle cx="512" cy="512" r="192" fill="black"/>
+      <!-- 4 cardinal index cutouts -->
+      <rect x="492" y="270" width="40" height="66" rx="14" fill="black"/>
+      <rect x="492" y="688" width="40" height="66" rx="14" fill="black"/>
+      <rect x="270" y="492" width="66" height="40" rx="14" fill="black"/>
+      <rect x="688" y="492" width="66" height="40" rx="14" fill="black"/>
+    </mask>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="1279" height="319" rx="18" fill="url(#surface)" stroke="#252A35" stroke-width="1"/>
+  <rect x="1" y="1" width="1278" height="318" rx="17.5" fill="url(#aura)"/>
+
+  <!-- Left: Studio kicker + Knurl wordmark + subtitle -->
+  <g transform="translate(92 0)">
+    <circle cx="4" cy="97" r="3.5" fill="#5AC89B"/>
+    <text x="16" y="101.5" fill="#6F7B87" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Segoe UI', sans-serif" font-size="12.5" font-weight="600" letter-spacing="3.2">BULKHEAD STUDIO</text>
+    <text x="-3" y="176" fill="#ECEFF4" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Segoe UI', sans-serif" font-size="74" font-weight="700" letter-spacing="-2.4">Knurl</text>
+    <text x="0" y="222" fill="#8F9AA8" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Segoe UI', sans-serif" font-size="21.5" font-weight="400">HealthKit delta sync, Watch WorkoutKit &amp; private webhooks</text>
+  </g>
+
+  <!-- Right: Knurl chamfered concentric precision dial mark (~148px centered at 1040, 160) -->
+  <g transform="translate(1040 160) scale(0.28) translate(-512 -512)">
+    <path d="M 320 248 H 704 L 776 320 V 704 L 704 776 H 320 L 248 704 V 320 Z" fill="url(#metal)" mask="url(#knurlCut)"/>
+    <!-- 4 cardinal marine-brass index bars -->
+    <rect x="502" y="280" width="20" height="48" rx="10" fill="url(#brass)"/>
+    <rect x="502" y="696" width="20" height="48" rx="10" fill="url(#brass)"/>
+    <rect x="280" y="502" width="48" height="20" rx="10" fill="url(#brass)"/>
+    <rect x="696" y="502" width="48" height="20" rx="10" fill="url(#brass)"/>
+    <!-- Concentric gauge-emerald precision ring -->
+    <circle cx="512" cy="512" r="144" fill="none" stroke="url(#emerald)" stroke-width="26"/>
+    <!-- Inner machined platinum hub with center bore -->
+    <circle cx="512" cy="512" r="90" fill="url(#metal)"/>
+    <circle cx="512" cy="512" r="34" fill="#0B0F14"/>
+  </g>
+</svg>

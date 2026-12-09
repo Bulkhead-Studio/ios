@@ -1,3 +1,5 @@
+<p align="center"><img src="../../assets/telegraph-banner.svg" width="820" alt="Telegraph MCP — Local Mac MCP bridge between AI agents and Apple Health" /></p>
+
 # Telegraph MCP (`tools/telegraph-mcp`)
 
 The **Engine Order Telegraph** between the **Bridge** (Claude, Codex/ChatGPT, Gemini, Grok, T3) and the **Engine Room** (Apple Health + Apple Watch via `Knurl`, `Tare`, and `Gram`).

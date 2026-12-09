@@ -1,3 +1,5 @@
+<p align="center"><img src="../../assets/tare-banner.svg" width="820" alt="Tare — BLE smart scales to Apple Health, zero network" /></p>
+
 # Tare (`apps/tare`)
 
 Native iOS 26/27 Liquid Glass Bluetooth scale bridge that syncs generic BLE body-composition scales straight into **Apple Health** at ~0% idle battery — zero accounts, zero network calls, zero vendor apps (**Data Not Collected**).
