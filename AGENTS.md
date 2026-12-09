@@ -8,7 +8,7 @@ Monorepo for **Bulkhead Studio** (`bulkhead-studio/ios`): native iOS 26/27 Liqui
 ./scripts/check-invariants.py && ./scripts/check-invariants.py --self-test
 ./scripts/check-docs.sh && ./scripts/check-private.sh
 for pkg in packages/BulkheadCore packages/BulkheadUI packages/BulkheadHealth; do (cd "$pkg" && swift test); done
-./infra/drydock/deploy-wifi.sh <app-dir> <scheme> <bundle-id>
+./infra/drydock/deploy-wifi.sh <app-dir> <scheme> [bundle-id]
 ```
 
 ## Non-Negotiable Studio Invariants

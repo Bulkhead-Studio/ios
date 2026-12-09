@@ -17,7 +17,7 @@ Native iOS 26/27 Liquid Glass Bluetooth scale bridge that syncs generic BLE body
 Copy [`Config/LocalSigning.xcconfig.example`](../../Config/LocalSigning.xcconfig.example) to gitignored `Config/LocalSigning.xcconfig`, then run from the repo root:
 
 ```sh
-./infra/drydock/deploy-wifi.sh apps/tare Tare <bundle-id>
+./infra/drydock/deploy-wifi.sh apps/tare Tare
 ```
 
 For local XcodeGen + unit tests:
