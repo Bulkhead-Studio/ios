@@ -1,5 +1,5 @@
 // Unit tests for MessanenCore: normalization, FNV-1a determinism, hard-negative/hard-positive
-// accuracy, Strict Vault vs Standard gating, 1-tap feedback learning, SharedReportQueue,
+// accuracy, Strict Vault vs Standard gating, 1-tap feedback learning,
 // DirectCommandParser, and PackBuilder regex safety.
 
 import Foundation
@@ -156,30 +156,6 @@ struct MessanenCoreTests {
 
         let unblocked = FeedbackEngine.unblockSender("EhzreyMa4s", in: blocked)
         #expect(unblocked.userBlockedSenders.isEmpty)
-    }
-
-    @Test("SharedReportQueue bridges pending reports into FilterEvaluator and drains into CompiledPack")
-    func sharedReportQueueBridge() throws {
-        let storage = InMemoryReportStorage()
-        let queue = SharedReportQueue(storage: storage)
-
-        try queue.enqueue(PendingReport(sender: "SpamWave", body: "Get rich now", blockSender: true))
-        try queue.enqueue(PendingReport(sender: "SpamWave", body: "Get rich now", blockSender: true))
-        #expect(queue.loadPending().count == 1)
-
-        let basePack = StarterPack.makeDefault(gateMode: .standard)
-        let instantEval = FilterEvaluator(pack: basePack, pendingBlockedSenders: queue.pendingBlockedSenders())
-        let followUp = SMSMessage(sender: "SpamWave", body: "Totally different text")
-        #expect(instantEval.evaluate(followUp).action == .junk)
-
-        let drained = queue.drainPending()
-        #expect(drained.count == 1)
-        #expect(queue.loadPending().isEmpty)
-
-        let merged = FeedbackEngine.applyPendingReports(drained, to: basePack)
-        #expect(merged.userBlockedSenders.contains("SpamWave"))
-        #expect(merged.feedbackRecords.count == 1)
-        #expect(FilterEvaluator(pack: merged).evaluate(followUp).action == .junk)
     }
 
     @Test("DirectCommandParser matches EN+HE sender blocks and rejects category prose")

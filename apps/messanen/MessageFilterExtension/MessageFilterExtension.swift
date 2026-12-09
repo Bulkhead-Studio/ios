@@ -42,8 +42,7 @@ extension MessageFilterExtension: ILMessageFilterQueryHandling, ILMessageFilterC
         completion: @escaping (ILMessageFilterQueryResponse) -> Void
     ) {
         let pack = SharedPackStore.loadReadOnly(appGroupID: Self.appGroupID)
-        let pendingBlocked = SharedReportQueue.shared.pendingBlockedSenders()
-        let evaluator = FilterEvaluator(pack: pack, pendingBlockedSenders: pendingBlocked)
+        let evaluator = FilterEvaluator(pack: pack)
 
         let message = SMSMessage(
             sender: queryRequest.sender ?? "",

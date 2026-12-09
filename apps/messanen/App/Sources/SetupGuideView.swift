@@ -1,11 +1,8 @@
-// Interactive 2-step NordVPN-style Setup & Onboarding flow for Messanen.
-// Uses miniature animated iOS Settings visual mockups, Apple's public Settings entry points
-// (Default Apps / Settings on Step 1; CallKit CXCallDirectoryManager.openSettings -> Phone Settings
-// on Step 2 with clean fallback on Simulator), non-button path guidance, and explicit user-controlled
-// step progression (never silently auto-dismisses on foreground return).
+// Interactive 1-step Setup & Onboarding flow for Messanen.
+// Uses a miniature animated iOS Settings visual mockup, Apple's public Settings entry point
+// (Default Apps / Settings), non-button path guidance, and explicit user-controlled dismissal.
 
 import BulkheadUI
-import CallKit
 import MessanenCore
 import SwiftUI
 
@@ -13,11 +10,8 @@ struct SetupGuideView: View {
     @Bindable var store: MessanenStore
     let onFinish: () -> Void
 
-    @State private var step: Int = 0
     @State private var animateMockToggle = false
     @Namespace private var glassNS
-
-    private let totalSteps = 2
 
     var body: some View {
         NavigationStack {
@@ -26,12 +20,7 @@ struct SetupGuideView: View {
                     .padding(.horizontal, 20)
                     .padding(.top, 12)
 
-                TabView(selection: $step) {
-                    filterSetupPage.tag(0)
-                    reporterSetupPage.tag(1)
-                }
-                .tabViewStyle(.page(indexDisplayMode: .never))
-                .animation(.spring(duration: 0.38, bounce: 0.18), value: step)
+                filterSetupPage
 
                 bottomActionDeck
                     .padding(.horizontal, 20)
@@ -42,27 +31,14 @@ struct SetupGuideView: View {
             .onAppear {
                 triggerToggleAnimation()
             }
-            .onChange(of: step) { _, _ in
-                animateMockToggle = false
-                triggerToggleAnimation()
-            }
-            .sensoryFeedback(.selection, trigger: step)
         }
     }
 
-    // MARK: - Top Progress & Skip Chrome
+    // MARK: - Top Skip Chrome
 
     private var topBar: some View {
-        HStack(spacing: 12) {
-            HStack(spacing: 6) {
-                ForEach(0..<totalSteps, id: \.self) { idx in
-                    Capsule()
-                        .fill(idx <= step ? Color.accentColor : Color(.quaternaryLabel))
-                        .frame(height: 4)
-                        .animation(.snappy, value: step)
-                }
-            }
-
+        HStack {
+            Spacer()
             Button("Skip") {
                 onFinish()
             }
@@ -71,7 +47,7 @@ struct SetupGuideView: View {
         }
     }
 
-    // MARK: - Step 1: Enable SMS Filter
+    // MARK: - Enable SMS Filter
 
     private var filterSetupPage: some View {
         VStack(spacing: 20) {
@@ -99,41 +75,6 @@ struct SetupGuideView: View {
             pathGuideCard(
                 path: "Settings › Apps › Messages › Unknown & Spam",
                 tip: "Or open Messages → Filter (☰) → Manage Filtering."
-            )
-
-            Spacer()
-        }
-        .padding(.horizontal, 20)
-    }
-
-    // MARK: - Step 2: Enable In-Messages Spam Reporting
-
-    private var reporterSetupPage: some View {
-        VStack(spacing: 20) {
-            Spacer(minLength: 8)
-
-            settingsMockupCard(
-                appIcon: "phone.fill",
-                appColor: .green,
-                appName: "Phone",
-                parentRow: "SMS/Call Reporting",
-                sectionTitle: "REPORTING EXTENSION",
-                toggleLabel: "Messanen"
-            )
-
-            VStack(spacing: 8) {
-                Text("Flag Spam Inside Messages")
-                    .font(.title2.weight(.bold))
-                Text("Adds native Report Messages inside unknown threads to block spam senders in one tap.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            }
-            .padding(.horizontal, 12)
-
-            pathGuideCard(
-                path: "Settings › Apps › Phone › SMS/Call Reporting",
-                tip: "Apple keeps SMS Reporting inside Phone settings (physical iPhone only)."
             )
 
             Spacer()
@@ -253,9 +194,9 @@ struct SetupGuideView: View {
         VStack(spacing: 10) {
             GlassEffectContainer(spacing: 10) {
                 Button {
-                    openSettingsForCurrentStep()
+                    openDefaultAppsOrSettings()
                 } label: {
-                    Label(step == 0 ? "Open Settings App" : "Open Phone Settings", systemImage: "gear")
+                    Label("Open Settings App", systemImage: "gear")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
@@ -264,48 +205,19 @@ struct SetupGuideView: View {
                 .glassEffectID("primaryAction", in: glassNS)
             }
 
-            if step == 0 {
-                Button {
-                    withAnimation(.spring(duration: 0.35, bounce: 0.18)) {
-                        step = 1
-                    }
-                } label: {
-                    Text("Next: Messages Reporting →")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, 4)
-                }
-            } else {
-                Button {
-                    onFinish()
-                } label: {
-                    Text("Done — Open Shield")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
-                        .padding(.vertical, 4)
-                }
+            Button {
+                onFinish()
+            } label: {
+                Text("Done — Open Shield")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.vertical, 4)
             }
-        }
-    }
-
-    private func openSettingsForCurrentStep() {
-        if step == 1 {
-            // Public CallKit API opens Phone Settings (Call Blocking & Identification) directly on real iPhone,
-            // one tap away from SMS/Call Reporting. Falls back cleanly on Simulator where Phone isn't present.
-            CXCallDirectoryManager.sharedInstance.openSettings { error in
-                if error != nil {
-                    Task { @MainActor in
-                        openDefaultAppsOrSettings()
-                    }
-                }
-            }
-        } else {
-            openDefaultAppsOrSettings()
         }
     }
 
     private func openDefaultAppsOrSettings() {
-        // Opens Settings -> Apps -> Default Apps (iOS 18.3+, right inside Apps next to Messages/Phone),
+        // Opens Settings -> Apps -> Default Apps (iOS 18.3+, right inside Apps next to Messages),
         // with fallback to Settings root/app settings if unavailable.
         if let defaultAppsURL = URL(string: UIApplication.openDefaultApplicationsSettingsURLString) {
             UIApplication.shared.open(defaultAppsURL) { success in

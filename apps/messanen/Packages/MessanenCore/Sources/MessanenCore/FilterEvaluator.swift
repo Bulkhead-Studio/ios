@@ -17,11 +17,10 @@ public struct FilterEvaluator: Sendable {
     private let compiledBlockSet: Set<String>
     private let compiledRules: [CompiledRule]
 
-    public init(pack: CompiledPack, pendingBlockedSenders: [String] = []) {
+    public init(pack: CompiledPack) {
         self.pack = pack
         self.userAllowedSet = Set(pack.userAllowedSenders.map(TextNormalizer.normalizeSender).filter { !$0.isEmpty })
-        let allBlocked = pack.userBlockedSenders + pendingBlockedSenders
-        self.userBlockedSet = Set(allBlocked.map(TextNormalizer.normalizeSender).filter { !$0.isEmpty })
+        self.userBlockedSet = Set(pack.userBlockedSenders.map(TextNormalizer.normalizeSender).filter { !$0.isEmpty })
         self.compiledAllowSet = Set(pack.compiledAllowSenders.map(TextNormalizer.normalizeSender).filter { !$0.isEmpty })
         self.compiledBlockSet = Set(pack.compiledBlockSenders.map(TextNormalizer.normalizeSender).filter { !$0.isEmpty })
 
@@ -207,48 +206,6 @@ public enum FeedbackEngine {
         guard !norm.isEmpty else { return pack }
         var updated = pack
         updated.userAllowedSenders.removeAll { TextNormalizer.normalizeSender($0) == norm }
-        updated.compiledAt = Date()
-        return updated
-    }
-
-    /// Merges a batch of queued reports (e.g. drained from MessanenReporter's shared Keychain queue)
-    /// and retrains the pure-Swift classifier once.
-    public static func applyPendingReports(
-        _ reports: [PendingReport],
-        to pack: CompiledPack
-    ) -> CompiledPack {
-        guard !reports.isEmpty else { return pack }
-        var updated = pack
-        for report in reports {
-            let normSender = TextNormalizer.normalizeSender(report.sender)
-            let trimmedSender = report.sender.trimmingCharacters(in: .whitespacesAndNewlines)
-            if report.blockSender && !normSender.isEmpty {
-                updated.userAllowedSenders.removeAll { TextNormalizer.normalizeSender($0) == normSender }
-                updated.userBlockedSenders.removeAll { TextNormalizer.normalizeSender($0) == normSender }
-                updated.userBlockedSenders.append(trimmedSender)
-            }
-            let trimmedBody = report.body.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmedBody.isEmpty || !normSender.isEmpty {
-                let normBody = TextNormalizer.clean(trimmedBody)
-                updated.feedbackRecords.removeAll {
-                    TextNormalizer.normalizeSender($0.sender) == normSender && TextNormalizer.clean($0.body) == normBody
-                }
-                updated.feedbackRecords.append(
-                    FeedbackRecord(
-                        id: report.id,
-                        createdAt: report.createdAt,
-                        sender: trimmedSender,
-                        body: trimmedBody,
-                        desiredAction: .junk,
-                        pinSender: report.blockSender && !normSender.isEmpty
-                    )
-                )
-            }
-        }
-        if updated.feedbackRecords.count > 250 {
-            updated.feedbackRecords.removeFirst(updated.feedbackRecords.count - 250)
-        }
-        updated.classifier = retrainClassifier(for: updated)
         updated.compiledAt = Date()
         return updated
     }

@@ -13,7 +13,7 @@ Incoming Unknown SMS/RCS ─▶ ILMessageFilterExtension (<2 ms, 0 network) ─�
 ```
 
 - **Hard Privacy Invariant:** Zero `URLSession`, zero `AuthenticationServices`, zero API keys across the entire app (enforced by `scripts/check-invariants.py`). `MessanenFilter` links only `MessanenCore` (no `MessanenAI`, no `FoundationModels`, no UIKit/SwiftUI).
-- **Zero-Friction Blocking:** Block any sender directly on Home (`block Sender`), via Control Center (`MessanenControls`), or inside Messages via **Report Messages** (`MessanenReporter` → `SharedReportQueue` Keychain bridge).
+- **Zero-Friction Blocking:** Block any sender directly on Home (`block Sender`), via Control Center (`MessanenControls`), or paste SMS into Messanen. *(Zero-server `ILClassificationUIExtension` was removed after physical iPhone 17 verification proved iOS's `classification-ui` sandbox blocks all local egress and disables swipe-left "Delete and Report Spam".)*
 
 ## Quick Start (Monorepo Root)
 
@@ -32,12 +32,12 @@ Incoming Unknown SMS/RCS ─▶ ILMessageFilterExtension (<2 ms, 0 network) ─�
    (cd apps/messanen && xcodegen generate)
    ./infra/drydock/deploy-wifi.sh apps/messanen Messanen <BULKHEAD_BUNDLE_ID_PREFIX>.messanen
    ```
-4. **Enable on iPhone:** Follow the built-in 2-step interactive setup guide (*Messages → Unknown & Spam → Messanen* and *Phone → SMS/Call Reporting → Messanen*).
+4. **Enable on iPhone:** Follow the built-in 1-step setup guide (*Messages → Unknown & Spam → Messanen*).
 
 ## Layout
 
-- [`Packages/MessanenCore/`](Packages/MessanenCore/Package.swift) — Pure-Swift normalizer (EN+HE + leetspeak), OTP rescue, FNV-1a hashed n-gram classifier, `SharedReportQueue`, `MessanenAI` (`FoundationModels`), and `messanen-eval` CLI.
-- [`App/`](App/Sources/MessanenApp.swift) — Shield-First iOS 26/27 Liquid Glass SwiftUI host app + ephemeral `PolicyTunerSheet` + 2-step `SetupGuideView`.
-- [`MessageFilterExtension/`](MessageFilterExtension/MessageFilterExtension.swift) — Sandboxed `ILMessageFilterExtension` (`MessanenCore` only, read-only App Group + Keychain pending sender check, `<2 ms`).
-- [`ReporterExtension/`](ReporterExtension/MessanenReporterViewController.swift) & [`ControlExtension/`](ControlExtension/MessanenControlsBundle.swift) — Sender-first in-Messages `ILClassificationUIExtension` and Control Center controls.
+- [`Packages/MessanenCore/`](Packages/MessanenCore/Package.swift) — Pure-Swift normalizer (EN+HE + leetspeak), OTP rescue, FNV-1a hashed n-gram classifier, `MessanenAI` (`FoundationModels`), and `messanen-eval` CLI.
+- [`App/`](App/Sources/MessanenApp.swift) — Shield-First iOS 26/27 Liquid Glass SwiftUI host app + ephemeral `PolicyTunerSheet` + 1-step `SetupGuideView`.
+- [`MessageFilterExtension/`](MessageFilterExtension/MessageFilterExtension.swift) — Sandboxed `ILMessageFilterExtension` (`MessanenCore` only, read-only App Group, `<2 ms`).
+- [`ControlExtension/`](ControlExtension/MessanenControlsBundle.swift) — Control Center quick-teach and Strict Vault controls.
 - [`DECISIONS.md`](../../DECISIONS.md) & [`.agents/skills/messanen-sms-extensions/`](../../.agents/skills/messanen-sms-extensions/SKILL.md) — Architectural decisions, workflow, and empirical iOS 26/27 gotchas.

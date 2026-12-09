@@ -21,7 +21,7 @@ packages:
 settings:
   base:
     MARKETING_VERSION: "1.0.0"
-    CURRENT_PROJECT_VERSION: "14"
+    CURRENT_PROJECT_VERSION: "16"
 
 targets:
   Messanen:
@@ -45,8 +45,6 @@ targets:
       - target: MessanenFilter
         embed: true
       - target: MessanenControls
-        embed: true
-      - target: MessanenReporter
         embed: true
     settings:
       base:
@@ -108,31 +106,6 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: ControlExtension/Info.plist
         CODE_SIGN_ENTITLEMENTS: ControlExtension/MessanenControls.entitlements
-        SKIP_INSTALL: YES
-
-  MessanenReporter:
-    type: app-extension
-    platform: iOS
-    deploymentTarget: "26.0"
-    sources:
-      - path: ReporterExtension
-        excludes:
-          - "*.plist"
-          - "*.entitlements"
-      - path: Shared/AppConfig.swift
-    dependencies:
-      - package: MessanenCore
-        product: MessanenCore
-      - package: BulkheadUI
-        product: BulkheadUI
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: $(MESSANEN_BUNDLE_ID_PREFIX).reporter
-        PRODUCT_NAME: MessanenReporter
-        TARGETED_DEVICE_FAMILY: "1"
-        GENERATE_INFOPLIST_FILE: NO
-        INFOPLIST_FILE: ReporterExtension/Info.plist
-        CODE_SIGN_ENTITLEMENTS: ReporterExtension/MessanenReporter.entitlements
         SKIP_INSTALL: YES
 
   MessanenTests:

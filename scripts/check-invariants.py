@@ -104,6 +104,39 @@ def check_makefile_fail_closed(root: Path) -> tuple[str, str]:
     return "pass", "Makefile fail-closed"
 
 
+def check_xcconfig_override_order(root: Path) -> tuple[str, str]:
+    assign_re = re.compile(r"^\s*(?:[A-Z0-9_]*BUNDLE_ID_PREFIX|DEVELOPMENT_TEAM)\s*=")
+    include_re = re.compile(r'^\s*#include\??\s+"[^"]*LocalSigning\.xcconfig"')
+    violations: list[str] = []
+    checked = 0
+    for rel in git_tracked_files(root):
+        if not rel.endswith(".xcconfig") or rel.endswith(".example"):
+            continue
+        p = root / rel
+        if not p.is_file() or p.is_symlink():
+            continue
+        checked += 1
+        last_assign = 0
+        last_include = 0
+        for idx, raw in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            line = raw.split("//", 1)[0]
+            if assign_re.match(line):
+                last_assign = idx
+            elif include_re.match(line):
+                last_include = idx
+        if last_assign and last_include and last_include < last_assign:
+            violations.append(
+                f"{rel}: LocalSigning.xcconfig included at line {last_include} before default assignment at line {last_assign}"
+            )
+    if violations:
+        return (
+            "fail",
+            "; ".join(violations[:5])
+            + " -> move #include? LocalSigning.xcconfig after default prefix/team assignments so local overrides win",
+        )
+    return "pass", f"xcconfig override order ok ({checked} .xcconfig files)"
+
+
 def check_messanen_zero_network(root: Path) -> tuple[str, str]:
     messanen_dir = root / "apps" / "messanen"
     if not messanen_dir.is_dir():
@@ -130,6 +163,37 @@ def check_messanen_zero_network(root: Path) -> tuple[str, str]:
     return "pass", f"apps/messanen zero-network ok ({swift_count} .swift files)"
 
 
+def check_messanen_no_classification_ui(root: Path) -> tuple[str, str]:
+    messanen_dir = root / "apps" / "messanen"
+    if not messanen_dir.is_dir():
+        return "pass", "no apps/messanen"
+    forbidden = re.compile(r"com\.apple\.identitylookup\.classification-ui|\bILClassificationUIExtensionViewController\b")
+    hits: list[str] = []
+    scanned = 0
+    for rel in git_tracked_files(root):
+        if not rel.startswith("apps/messanen/") or not (rel.endswith(".plist") or rel.endswith(".swift")):
+            continue
+        p = root / rel
+        if not p.is_file() or p.is_symlink():
+            continue
+        scanned += 1
+        for idx, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if rel.endswith(".swift") and line.lstrip().startswith(("//", "*")):
+                continue
+            m = forbidden.search(line)
+            if m:
+                hits.append(f"{rel}:{idx} ({m.group(0)})")
+    if hits:
+        return (
+            "fail",
+            f"zero-network Messanen cannot embed ILClassificationUIExtension (found {', '.join(hits[:5])}): "
+            "iOS classification-ui Seatbelt blocks App Group files (513), Keychain (-25291), UserDefaults (cfprefsd), "
+            "UIPasteboard, and openURL, and disables Messages swipe-left 'Delete and Report Spam' -> "
+            "use Control Center / in-app Paste & Block Sender instead",
+        )
+    return "pass", f"apps/messanen has no zero-server classification-ui extension ({scanned} files)"
+
+
 def selftest_controls(root: Path) -> tuple[str, str]:
     errors: list[str] = []
     # 1. Verify bundled check-docs & check-private negative controls
@@ -139,7 +203,7 @@ def selftest_controls(root: Path) -> tuple[str, str]:
             r = run_cmd(["bash", str(gate), "--self-test"])
             if r.returncode != 0:
                 errors.append(f"{name} --self-test failed: {(r.stderr or r.stdout).strip()}")
-    # 2. Verify syntax, Makefile & Messanen zero-network checks catch synthetic defects
+    # 2. Verify syntax, Makefile & Messanen invariants catch synthetic defects
     with tempfile.TemporaryDirectory() as td:
         p = Path(td)
         (p / "bad.py").write_text("def broken(:\n    pass\n", encoding="utf-8")
@@ -156,9 +220,31 @@ def selftest_controls(root: Path) -> tuple[str, str]:
         st_net, _ = check_messanen_zero_network(p)
         if st_net != "fail":
             errors.append("check_messanen_zero_network missed URLSession.shared")
+        bad_plist = p / "apps" / "messanen" / "ReporterExtension" / "Info.plist"
+        bad_plist.parent.mkdir(parents=True, exist_ok=True)
+        bad_plist.write_text("<plist><dict><string>com.apple.identitylookup.classification-ui</string></dict></plist>\n", encoding="utf-8")
+        st_cls, _ = check_messanen_no_classification_ui(p)
+        if st_cls != "fail":
+            errors.append("check_messanen_no_classification_ui missed classification-ui plist")
+        bad_xc = p / "Config" / "Base.xcconfig"
+        bad_xc.parent.mkdir(parents=True, exist_ok=True)
+        bad_xc.write_text(
+            '#include? "LocalSigning.xcconfig"\nBULKHEAD_BUNDLE_ID_PREFIX = studio.bulkhead.dev\n',
+            encoding="utf-8",
+        )
+        st_xc_bad, _ = check_xcconfig_override_order(p)
+        if st_xc_bad != "fail":
+            errors.append("check_xcconfig_override_order missed include-before-default")
+        bad_xc.write_text(
+            'BULKHEAD_BUNDLE_ID_PREFIX = studio.bulkhead.dev\n#include? "LocalSigning.xcconfig"\n',
+            encoding="utf-8",
+        )
+        st_xc_ok, _ = check_xcconfig_override_order(p)
+        if st_xc_ok != "pass":
+            errors.append("check_xcconfig_override_order false-failed valid include-last xcconfig")
     if errors:
         return "fail", "; ".join(errors)
-    return "pass", "self-tests ok (docs, private, syntax, makefile, messanen-zero-network negative controls)"
+    return "pass", "self-tests ok (docs, private, syntax, makefile, xcconfig-override-order, messanen-zero-network, messanen-no-classification-ui negative controls)"
 
 
 def main() -> int:
@@ -175,7 +261,9 @@ def main() -> int:
         ("check-docs", check_docs),
         ("check-private", check_private),
         ("makefile-fail-closed", check_makefile_fail_closed),
+        ("xcconfig-override-order", check_xcconfig_override_order),
         ("messanen-zero-network", check_messanen_zero_network),
+        ("messanen-no-classification-ui", check_messanen_no_classification_ui),
     ]
     if args.self_test:
         suite.append(("self-test:controls", selftest_controls))

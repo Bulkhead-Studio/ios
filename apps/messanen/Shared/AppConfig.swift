@@ -1,5 +1,5 @@
 // Runtime App Group identifier read from Info.plist (populated via monorepo Config/Base.xcconfig).
-// Shared between Messanen, MessanenControls, and MessanenReporter.
+// Shared between Messanen and MessanenControls.
 
 import Foundation
 

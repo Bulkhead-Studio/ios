@@ -96,7 +96,7 @@ struct SettingsSheet: View {
                         Text("Interactive Setup Guide")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.primary)
-                        Text("Enable SMS Shield & Messages Reporting")
+                        Text("Enable SMS Shield in Messages Settings")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

@@ -1,6 +1,6 @@
-// Main-actor observable store coordinating CompiledPack persistence, Shared Keychain report
-// draining from MessanenReporter, direct sender blocking, ephemeral on-device Apple Intelligence
-// tuning sessions (never persisted as stale chat history), and local classifier compilation.
+// Main-actor observable store coordinating CompiledPack persistence, direct sender blocking,
+// ephemeral on-device Apple Intelligence tuning sessions (never persisted as stale chat history),
+// and local classifier compilation.
 // INVARIANT: 100% offline — zero URLSession, zero API keys, zero cloud providers.
 
 import Foundation
@@ -27,7 +27,6 @@ final class MessanenStore {
         }
         self.pack = loaded
         try? SharedPackStore.save(loaded, appGroupID: AppConfig.appGroupID)
-        syncPendingReports()
     }
 
     var isAppleIntelligenceReady: Bool {
@@ -47,27 +46,14 @@ final class MessanenStore {
         pack.feedbackRecords.filter { $0.desiredAction == .junk }
     }
 
-    // MARK: - Pack & Pending Report Sync
+    // MARK: - Pack Sync & Evaluation
 
     func reloadFromAppGroup() {
         pack = SharedPackStore.loadReadOnly(appGroupID: AppConfig.appGroupID)
-        syncPendingReports()
     }
 
     func evaluate(_ message: SMSMessage) -> FilterDecision {
         FilterEvaluator(pack: pack).evaluate(message)
-    }
-
-    func syncPendingReports() {
-        let pending = SharedReportQueue.shared.drainPending()
-        guard !pending.isEmpty else { return }
-
-        pack = FeedbackEngine.applyPendingReports(pending, to: pack)
-        persistPack(
-            status: pending.count == 1
-                ? "Synced 1 spam report from Messages"
-                : "Synced \(pending.count) spam reports from Messages"
-        )
     }
 
     // MARK: - Direct Shield & Sender Controls (Zero Network)

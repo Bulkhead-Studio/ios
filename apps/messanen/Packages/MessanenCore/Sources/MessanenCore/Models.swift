@@ -140,28 +140,6 @@ public struct FeedbackRecord: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
-public struct PendingReport: Codable, Sendable, Equatable, Identifiable {
-    public var id: UUID
-    public var createdAt: Date
-    public var sender: String
-    public var body: String
-    public var blockSender: Bool
-
-    public init(
-        id: UUID = UUID(),
-        createdAt: Date = Date(),
-        sender: String,
-        body: String,
-        blockSender: Bool = true
-    ) {
-        self.id = id
-        self.createdAt = createdAt
-        self.sender = sender
-        self.body = body
-        self.blockSender = blockSender
-    }
-}
-
 public struct PolicyProposal: Codable, Sendable, Equatable {
     public var summary: String
     public var policyMarkdown: String
