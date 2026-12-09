@@ -19,6 +19,7 @@ struct GramRootView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(HealthKitService.self) private var healthKit
     @Namespace private var chromeNS
+    @Namespace private var macroNS
 
     @Query private var allLogs: [DailyLog]
     @Query private var goalsArray: [UserGoals]
@@ -34,6 +35,8 @@ struct GramRootView: View {
     @State private var showLogMeal = false
     @State private var showCheatMeal = false
     @State private var showUndoAlert = false
+    @State private var showMacroGrams = false
+    @State private var macroUnitTick = 0
     @State private var balanceBanner: String?
     @State private var targetReachedTrigger = 0
     @State private var overTargetTrigger = 0
@@ -146,8 +149,8 @@ struct GramRootView: View {
                 )
 
                 macroTelemetryRow
-                    .padding(.top, 26)
-                    .padding(.horizontal, 20)
+                    .padding(.top, 22)
+                    .padding(.horizontal, 18)
 
                 if hasExtrasOrBanner {
                     extrasAndStatusRibbon
@@ -289,6 +292,7 @@ struct GramRootView: View {
         .sensoryFeedback(.success, trigger: targetReachedTrigger)
         .sensoryFeedback(.warning, trigger: overTargetTrigger)
         .sensoryFeedback(.error, trigger: undoTrigger)
+        .sensoryFeedback(.selection, trigger: macroUnitTick)
     }
 
     // MARK: - Ambient Naval Metal Refraction Backdrop (matches Tare)
@@ -388,43 +392,149 @@ struct GramRootView: View {
         }
     }
 
-    // MARK: - Open, Box-Free Macro Telemetry Row (Tare secondaryMetrics craft)
+    // MARK: - Native Liquid Glass Macro Telemetry Deck (GlassEffectContainer + SwiftUI Gauge)
 
     private var macroTelemetryRow: some View {
-        HStack(spacing: 0) {
-            ForEach(ringMetrics) { metric in
-                VStack(spacing: 4) {
-                    HStack(spacing: 5) {
+        GlassEffectContainer(spacing: 10) {
+            HStack(spacing: 10) {
+                ForEach(ringMetrics) { metric in
+                    macroTelemetryTile(for: metric)
+                }
+            }
+        }
+    }
+
+    private func macroTelemetryTile(for metric: HeroTelemetryDial.MacroRingMetric) -> some View {
+        let palette = MacroRingPalette.palette(for: metric.category, colorScheme: colorScheme)
+        let accent = palette.color(at: colorScheme == .dark ? 0.78 : 0.35)
+        let percent = Int((max(0, metric.progress) * 100).rounded())
+        let isComplete = metric.progress >= 1.0
+        let clampedGauge = min(max(metric.progress, 0), 1.0)
+        let tintStrength: Double = isComplete
+            ? (colorScheme == .dark ? 0.16 : 0.12)
+            : (colorScheme == .dark ? 0.06 : 0.05)
+
+        return Button {
+            macroUnitTick += 1
+            withAnimation(.spring(duration: 0.30, bounce: 0.20)) {
+                showMacroGrams.toggle()
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 4) {
+                    ZStack {
                         Circle()
-                            .fill(metric.category.color)
-                            .frame(width: 6, height: 6)
-                        Text(metric.category.displayName)
-                            .font(.system(size: 12, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.secondary)
+                            .fill(metric.progress > 0 ? palette.color(at: 0.50) : palette.trackColor)
+                            .frame(width: 18, height: 18)
+
+                        Text(metric.category.letter)
+                            .font(.system(size: 10, weight: .black, design: .rounded))
+                            .foregroundStyle(
+                                metric.progress > 0
+                                    ? Color(red: 0.03, green: 0.05, blue: 0.08).opacity(0.86)
+                                    : accent
+                            )
                     }
 
-                    HStack(alignment: .firstTextBaseline, spacing: 2) {
+                    Spacer(minLength: 2)
+
+                    HStack(spacing: 2.5) {
+                        if isComplete {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 8.5, weight: .black))
+                                .symbolEffect(.bounce, value: isComplete)
+                        }
+
+                        Text("\(percent)%")
+                            .font(.system(size: 11, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .contentTransition(.numericText(value: Double(percent)))
+                    }
+                    .foregroundStyle(accent)
+                    .lineLimit(1)
+                }
+
+                HStack(alignment: .firstTextBaseline, spacing: 2) {
+                    if showMacroGrams {
+                        Text("\(Int(metric.grams.rounded()))g")
+                            .font(.system(size: 21, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .contentTransition(.numericText(value: metric.grams))
+                            .foregroundStyle(.primary)
+
+                        Text("/\(Int(metric.targetGrams.rounded()))")
+                            .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    } else {
                         Text(metric.current.pointString)
-                            .font(.system(size: 24, weight: .bold, design: .rounded))
+                            .font(.system(size: 22, weight: .bold, design: .rounded))
                             .monospacedDigit()
                             .contentTransition(.numericText(value: metric.current))
                             .foregroundStyle(.primary)
 
                         Text("/\(metric.target.pointString)")
-                            .font(.system(size: 13, weight: .medium, design: .rounded))
+                            .font(.system(size: 12, weight: .medium, design: .rounded))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }
-
-                    Text("~\(Int(metric.grams.rounded()))g")
-                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(metric.category.color)
-                        .contentTransition(.numericText(value: metric.grams))
                 }
-                .frame(maxWidth: .infinity)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+
+                Gauge(value: clampedGauge, in: 0...1) {
+                    EmptyView()
+                }
+                .gaugeStyle(.accessoryLinearCapacity)
+                .tint(
+                    LinearGradient(
+                        colors: [palette.startColor, palette.color(at: 1.0)],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .animation(.spring(duration: 0.45, bounce: 0.18), value: clampedGauge)
+
+                HStack(spacing: 2) {
+                    Text(metric.category.displayName)
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 2)
+
+                    Text(
+                        showMacroGrams
+                            ? "\(metric.current.pointString) pt"
+                            : "~\(Int(metric.grams.rounded()))g"
+                    )
+                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .contentTransition(.numericText(value: showMacroGrams ? metric.current : metric.grams))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                }
             }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 11)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(.rect(cornerRadius: 20, style: .continuous))
+            .glassEffect(
+                .regular.tint(palette.color(at: 0.55).opacity(tintStrength)).interactive(),
+                in: .rect(cornerRadius: 20, style: .continuous)
+            )
         }
+        .buttonStyle(.plain)
+        .glassEffectID(metric.id, in: macroNS)
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(
+            "\(metric.category.displayName), \(metric.current.pointString) of \(metric.target.pointString) points, approximately \(Int(metric.grams.rounded())) grams, \(percent) percent"
+        )
+        .accessibilityHint("Tap to toggle between points and grams.")
     }
 
     // MARK: - Extras & Auto-Balance Ribbon
