@@ -13,12 +13,14 @@ public enum ContainerStoreError: Error, LocalizedError, Sendable {
     case coordinationFailed(String)
     case invalidWorkoutID(String)
     case workoutNotFound(UUID)
+    case mealNotFound(UUID)
 
     public var errorDescription: String? {
         switch self {
         case .coordinationFailed(let reason): return "File coordination failed: \(reason)"
         case .invalidWorkoutID(let raw): return "Invalid workout UUID: \(raw)"
         case .workoutNotFound(let id): return "Planned workout not found: \(id.uuidString)"
+        case .mealNotFound(let id): return "Planned Gram meal not found: \(id.uuidString)"
         }
     }
 }
@@ -35,6 +37,10 @@ public protocol HealthContainerStore: Sendable {
     func loadPlannedWorkouts(status: PlannedWorkoutStatus?) throws -> [PlannedWatchWorkout]
     func loadPlannedWorkout(id: UUID) throws -> PlannedWatchWorkout?
     func deletePlannedWorkout(id: UUID) throws
+    func saveGramMeal(_ meal: PlannedGramMeal) throws
+    func loadGramMeals(status: PlannedGramMealStatus?) throws -> [PlannedGramMeal]
+    func loadGramMeal(id: UUID) throws -> PlannedGramMeal?
+    func deleteGramMeal(id: UUID) throws
 }
 
 public final class CoordinatedContainerFileStore: HealthContainerStore, @unchecked Sendable {
@@ -217,6 +223,61 @@ public final class CoordinatedContainerFileStore: HealthContainerStore, @uncheck
     public func deletePlannedWorkout(id: UUID) throws {
         let fileURL = directoryURL(BulkheadContainerLayout.plannedWorkoutsDirectory)
             .appendingPathComponent("\(id.uuidString.lowercased()).json")
+        try deleteFile(at: fileURL)
+    }
+
+    // MARK: - Gram Meals Inbox
+
+    public func saveGramMeal(_ meal: PlannedGramMeal) throws {
+        let dir = directoryURL(BulkheadContainerLayout.gramMealsInboxDirectory)
+        let fileURL = dir.appendingPathComponent("\(meal.id.uuidString.lowercased()).json")
+        try writeJSON(meal, to: fileURL)
+    }
+
+    public func loadGramMeals(status: PlannedGramMealStatus? = nil) throws -> [PlannedGramMeal] {
+        let dir = directoryURL(BulkheadContainerLayout.gramMealsInboxDirectory)
+        let files = try listJSONFiles(in: dir)
+        let decoder = BulkheadHealthCodec.makeDecoder()
+
+        var meals: [PlannedGramMeal] = []
+        meals.reserveCapacity(files.count)
+        for file in files {
+            if let data = try readData(from: file),
+               let meal = try? decoder.decode(PlannedGramMeal.self, from: data) {
+                if let status, meal.status != status { continue }
+                meals.append(meal)
+            }
+        }
+        meals.sort { lhs, rhs in
+            if lhs.dateString != rhs.dateString {
+                return lhs.dateString < rhs.dateString
+            }
+            let lDate = lhs.createdAt ?? lhs.updatedAt ?? .distantPast
+            let rDate = rhs.createdAt ?? rhs.updatedAt ?? .distantPast
+            if lDate != rDate {
+                return lDate < rDate
+            }
+            return lhs.id.uuidString < rhs.id.uuidString
+        }
+        return meals
+    }
+
+    public func loadGramMeal(id: UUID) throws -> PlannedGramMeal? {
+        let fileURL = directoryURL(BulkheadContainerLayout.gramMealsInboxDirectory)
+            .appendingPathComponent("\(id.uuidString.lowercased()).json")
+        guard let data = try readData(from: fileURL) else { return nil }
+        return try BulkheadHealthCodec.makeDecoder().decode(PlannedGramMeal.self, from: data)
+    }
+
+    public func deleteGramMeal(id: UUID) throws {
+        let fileURL = directoryURL(BulkheadContainerLayout.gramMealsInboxDirectory)
+            .appendingPathComponent("\(id.uuidString.lowercased()).json")
+        try deleteFile(at: fileURL)
+    }
+
+    // MARK: - Coordinated Primitives
+
+    private func deleteFile(at fileURL: URL) throws {
         guard fileManager.fileExists(atPath: fileURL.path) else { return }
 
         var coordinatorError: NSError?
@@ -232,8 +293,6 @@ public final class CoordinatedContainerFileStore: HealthContainerStore, @uncheck
         if let coordinatorError { throw ContainerStoreError.coordinationFailed(coordinatorError.localizedDescription) }
         if let deleteError { throw deleteError }
     }
-
-    // MARK: - Coordinated Primitives
 
     private func directoryURL(_ relativePath: String) -> URL {
         rootURL.appendingPathComponent(relativePath, isDirectory: true)

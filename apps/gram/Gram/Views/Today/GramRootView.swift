@@ -186,6 +186,7 @@ struct GramRootView: View {
         .task {
             ensureDefaultGoalsExist()
             reconcileWidgetDeltas()
+            reconcileExternalMealsAndInbox()
             syncSharedSnapshot(for: currentLog)
             await healthKit.refreshPermissionStatuses()
             await healthKit.syncWeightHistory()
@@ -195,6 +196,7 @@ struct GramRootView: View {
             switch newPhase {
             case .active:
                 reconcileWidgetDeltas()
+                reconcileExternalMealsAndInbox()
                 Task {
                     await healthKit.refreshPermissionStatuses()
                     await healthKit.syncWeightHistory()
@@ -817,6 +819,28 @@ struct GramRootView: View {
 
         syncSharedSnapshot(for: touchedLogs[Date().isoDateString] ?? currentLog)
         for log in touchedLogs.values {
+            healthKit.scheduleNutritionWrite(log: log)
+        }
+    }
+
+    private func reconcileExternalMealsAndInbox() {
+        var touchedByDate: [String: DailyLog] = [:]
+
+        if let externalLogs = try? GramInboxIngestor.reconcilePendingExternalMeals(in: context) {
+            for log in externalLogs {
+                touchedByDate[log.dateString] = log
+            }
+        }
+
+        if let inboxResult = try? GramInboxIngestor.makeDefault().reconcile(in: context) {
+            for log in inboxResult.touchedLogs {
+                touchedByDate[log.dateString] = log
+            }
+        }
+
+        guard !touchedByDate.isEmpty else { return }
+        syncSharedSnapshot(for: touchedByDate[Date().isoDateString] ?? currentLog)
+        for log in touchedByDate.values {
             healthKit.scheduleNutritionWrite(log: log)
         }
     }

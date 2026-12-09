@@ -139,6 +139,12 @@ public actor TelegraphMCPServer {
                 payloadJSON = try toolListPlannedWorkouts(args: args)
             case "cancel_planned_workout":
                 payloadJSON = try toolCancelPlannedWorkout(args: args)
+            case "log_gram_meal":
+                payloadJSON = try toolLogGramMeal(args: args)
+            case "list_gram_meals":
+                payloadJSON = try toolListGramMeals(args: args)
+            case "cancel_gram_meal":
+                payloadJSON = try toolCancelGramMeal(args: args)
             default:
                 return MCPResponse(id: id, error: MCPErrorObject(code: -32602, message: "Unknown tool: \(name)"))
             }
@@ -226,6 +232,7 @@ public actor TelegraphMCPServer {
             let workoutsOnDisk: Int
             let dailyDaysOnDisk: Int
             let plannedWorkoutsOnDisk: Int
+            let pendingGramMealsOnDisk: Int
             let status: SyncStatusRecord?
         }
 
@@ -233,12 +240,14 @@ public actor TelegraphMCPServer {
         let workoutsCount = try store.loadWorkouts(since: nil, activityType: nil, limit: nil).count
         let dailyCount = try store.loadDailySummaries(days: nil, exactDay: nil).count
         let plansCount = try store.loadPlannedWorkouts(status: nil).count
+        let pendingMealsCount = try store.loadGramMeals(status: .pending).count
 
         return try encodePretty(SyncStatusEnvelope(
             containerPath: store.rootURL.path,
             workoutsOnDisk: workoutsCount,
             dailyDaysOnDisk: dailyCount,
             plannedWorkoutsOnDisk: plansCount,
+            pendingGramMealsOnDisk: pendingMealsCount,
             status: status
         ))
     }
@@ -378,6 +387,141 @@ public actor TelegraphMCPServer {
             try store.savePlannedWorkout(cancelled)
             return try encodePretty(CancelEnvelope(id: id, action: "marked_cancelled_for_watch_removal", status: .cancelled))
         }
+    }
+
+    // MARK: - Gram Meal Write Tools (Agent -> iCloud Inbox -> Gram -> Apple Health Dietary*)
+
+    private func toolLogGramMeal(args: [String: JSONValue]) throws -> String {
+        guard let rawLabel = args["label"]?.stringValue else {
+            throw TelegraphError.invalidArguments("Missing required string field 'label'")
+        }
+        let label = rawLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let mealID: UUID
+        if let rawID = args["id"]?.stringValue, !rawID.isEmpty {
+            guard let parsed = UUID(uuidString: rawID) else {
+                throw TelegraphError.invalidArguments("Invalid UUID 'id': \(rawID)")
+            }
+            mealID = parsed
+        } else {
+            mealID = UUID()
+        }
+
+        let dateString: String
+        if let rawDate = args["date"]?.stringValue, !rawDate.isEmpty {
+            dateString = rawDate
+        } else {
+            dateString = BulkheadHealthCodec.dayString(from: Date())
+        }
+
+        let proteinPoints = try optionalDouble(args, key: "protein_points") ?? 0
+        let carbPoints = try optionalDouble(args, key: "carb_points") ?? 0
+        let fatPoints = try optionalDouble(args, key: "fat_points") ?? 0
+        let alcoholPoints = try optionalDouble(args, key: "alcohol_points") ?? 0
+        let cheatPoints = try optionalDouble(args, key: "cheat_points") ?? 0
+        let fiberGrams = try optionalDouble(args, key: "fiber_grams")
+        let waterMilliliters = try optionalDouble(args, key: "water_milliliters")
+
+        let emoji = args["emoji"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedEmoji = (emoji?.isEmpty == false) ? emoji : nil
+        let note = args["note"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedNote = (note?.isEmpty == false) ? note : nil
+
+        let now = Date()
+        let existing = try store.loadGramMeal(id: mealID)
+        let meal = PlannedGramMeal(
+            id: mealID,
+            dateString: dateString,
+            proteinPoints: proteinPoints,
+            carbPoints: carbPoints,
+            fatPoints: fatPoints,
+            alcoholPoints: alcoholPoints,
+            cheatPoints: cheatPoints,
+            fiberGrams: fiberGrams,
+            waterMilliliters: waterMilliliters,
+            label: label,
+            emoji: normalizedEmoji,
+            note: normalizedNote,
+            status: .pending,
+            createdAt: existing?.createdAt ?? now,
+            updatedAt: now
+        )
+
+        try GramMealValidator.validate(meal)
+        try store.saveGramMeal(meal)
+
+        struct LogGramMealEnvelope: Codable {
+            let enqueued: Bool
+            let inboxPath: String
+            let estimatedCalories: Double
+            let meal: PlannedGramMeal
+        }
+
+        let inboxFile = store.rootURL
+            .appendingPathComponent(BulkheadContainerLayout.gramMealsInboxDirectory, isDirectory: true)
+            .appendingPathComponent("\(meal.id.uuidString.lowercased()).json")
+
+        return try encodePretty(LogGramMealEnvelope(
+            enqueued: true,
+            inboxPath: inboxFile.path,
+            estimatedCalories: meal.estimatedCalories,
+            meal: meal
+        ))
+    }
+
+    private func toolListGramMeals(args: [String: JSONValue]) throws -> String {
+        let statusFilter: PlannedGramMealStatus?
+        if let raw = args["status"]?.stringValue, !raw.isEmpty {
+            guard let parsed = PlannedGramMealStatus(rawValue: raw) else {
+                throw TelegraphError.invalidArguments("Invalid status '\(raw)' (expected pending, ingested, cancelled)")
+            }
+            statusFilter = parsed
+        } else {
+            statusFilter = nil
+        }
+
+        var meals = try store.loadGramMeals(status: statusFilter)
+        if let dateFilter = args["date"]?.stringValue, !dateFilter.isEmpty {
+            guard GramMealValidator.isValidDayString(dateFilter) else {
+                throw TelegraphError.invalidArguments("Invalid date '\(dateFilter)' (expected YYYY-MM-DD)")
+            }
+            meals = meals.filter { $0.dateString == dateFilter }
+        }
+        return try encodePretty(meals)
+    }
+
+    private func toolCancelGramMeal(args: [String: JSONValue]) throws -> String {
+        guard let rawID = args["id"]?.stringValue, let id = UUID(uuidString: rawID) else {
+            throw TelegraphError.invalidArguments("Missing or invalid UUID 'id'")
+        }
+        let hardDelete = args["hard_delete"]?.boolValue ?? false
+        guard let existing = try store.loadGramMeal(id: id) else {
+            throw ContainerStoreError.mealNotFound(id)
+        }
+
+        struct CancelMealEnvelope: Codable {
+            let id: UUID
+            let action: String
+            let status: PlannedGramMealStatus?
+        }
+
+        if hardDelete {
+            try store.deleteGramMeal(id: id)
+            return try encodePretty(CancelMealEnvelope(id: id, action: "deleted", status: nil))
+        } else {
+            let cancelled = existing.withStatus(.cancelled)
+            try store.saveGramMeal(cancelled)
+            return try encodePretty(CancelMealEnvelope(id: id, action: "marked_cancelled_for_gram_removal", status: .cancelled))
+        }
+    }
+
+    private func optionalDouble(_ args: [String: JSONValue], key: String) throws -> Double? {
+        guard let value = args[key] else { return nil }
+        if case .null = value { return nil }
+        guard let number = value.doubleValue else {
+            throw TelegraphError.invalidArguments("Field '\(key)' must be a number")
+        }
+        return number
     }
 
     // MARK: - Step / Block Decoding
@@ -554,6 +698,54 @@ public actor TelegraphMCPServer {
                     "required": .array([.string("id")]),
                     "properties": .object([
                         "id": .object(["type": .string("string"), "description": .string("UUID of the planned workout")]),
+                        "hard_delete": .object(["type": .string("boolean"), "default": .bool(false)])
+                    ])
+                ])
+            ]),
+            .object([
+                "name": .string("log_gram_meal"),
+                "description": .string("Validate macro points (P=200kcal/22.5g, C=200kcal/50g, F=120kcal/13g, A=200kcal, X=200kcal) and enqueue a PlannedGramMeal into iCloud inbox/gram-meals/ for idempotent Gram ingest and Apple Health Dietary* sync."),
+                "inputSchema": .object([
+                    "type": .string("object"),
+                    "required": .array([.string("label")]),
+                    "properties": .object([
+                        "id": .object(["type": .string("string"), "description": .string("Optional UUID for idempotent upsert/updates")]),
+                        "date": .object(["type": .string("string"), "description": .string("Local YYYY-MM-DD day string (defaults to today)")]),
+                        "label": .object(["type": .string("string"), "description": .string("Concise meal title")]),
+                        "protein_points": .object(["type": .string("number"), "default": .int(0)]),
+                        "carb_points": .object(["type": .string("number"), "default": .int(0)]),
+                        "fat_points": .object(["type": .string("number"), "default": .int(0)]),
+                        "alcohol_points": .object(["type": .string("number"), "default": .int(0)]),
+                        "cheat_points": .object(["type": .string("number"), "default": .int(0)]),
+                        "fiber_grams": .object(["type": .string("number"), "description": .string("Optional dietary fiber in grams")]),
+                        "water_milliliters": .object(["type": .string("number"), "description": .string("Optional dietary water in milliliters")]),
+                        "emoji": .object(["type": .string("string"), "description": .string("Optional food emoji")]),
+                        "note": .object(["type": .string("string"), "description": .string("Optional meal note or portion rationale")])
+                    ])
+                ])
+            ]),
+            .object([
+                "name": .string("list_gram_meals"),
+                "description": .string("List planned Gram meals in iCloud inbox/gram-meals/ with optional status and date filters."),
+                "inputSchema": .object([
+                    "type": .string("object"),
+                    "properties": .object([
+                        "status": .object([
+                            "type": .string("string"),
+                            "enum": .array([.string("pending"), .string("ingested"), .string("cancelled")])
+                        ]),
+                        "date": .object(["type": .string("string"), "description": .string("Optional YYYY-MM-DD day filter")])
+                    ])
+                ])
+            ]),
+            .object([
+                "name": .string("cancel_gram_meal"),
+                "description": .string("Mark a planned Gram meal cancelled so Gram removes its ingested entries and resyncs Apple Health (or hard-delete immediately)."),
+                "inputSchema": .object([
+                    "type": .string("object"),
+                    "required": .array([.string("id")]),
+                    "properties": .object([
+                        "id": .object(["type": .string("string"), "description": .string("UUID of the planned Gram meal")]),
                         "hard_delete": .object(["type": .string("boolean"), "default": .bool(false)])
                     ])
                 ])

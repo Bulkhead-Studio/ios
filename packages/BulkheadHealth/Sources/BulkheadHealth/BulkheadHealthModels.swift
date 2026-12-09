@@ -612,6 +612,209 @@ public struct PlannedWatchWorkout: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+// MARK: - Planned Gram Meals (Agent -> iCloud Inbox -> Gram -> Apple Health Dietary*)
+
+public enum PlannedGramMealStatus: String, Codable, Equatable, Sendable {
+    case pending
+    case ingested
+    case cancelled
+}
+
+public struct PlannedGramMeal: Codable, Equatable, Identifiable, Sendable {
+    public let id: UUID
+    public let dateString: String
+    public let proteinPoints: Double
+    public let carbPoints: Double
+    public let fatPoints: Double
+    public let alcoholPoints: Double
+    public let cheatPoints: Double
+    public let fiberGrams: Double?
+    public let waterMilliliters: Double?
+    public let label: String
+    public let emoji: String?
+    public let note: String?
+    public let status: PlannedGramMealStatus
+    public let createdAt: Date?
+    public let updatedAt: Date?
+
+    public init(
+        id: UUID = UUID(),
+        dateString: String,
+        proteinPoints: Double = 0,
+        carbPoints: Double = 0,
+        fatPoints: Double = 0,
+        alcoholPoints: Double = 0,
+        cheatPoints: Double = 0,
+        fiberGrams: Double? = nil,
+        waterMilliliters: Double? = nil,
+        label: String,
+        emoji: String? = nil,
+        note: String? = nil,
+        status: PlannedGramMealStatus = .pending,
+        createdAt: Date? = nil,
+        updatedAt: Date? = nil
+    ) {
+        self.id = id
+        self.dateString = dateString
+        self.proteinPoints = proteinPoints
+        self.carbPoints = carbPoints
+        self.fatPoints = fatPoints
+        self.alcoholPoints = alcoholPoints
+        self.cheatPoints = cheatPoints
+        self.fiberGrams = fiberGrams
+        self.waterMilliliters = waterMilliliters
+        self.label = label
+        self.emoji = emoji
+        self.note = note
+        self.status = status
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        dateString = try c.decode(String.self, forKey: .dateString)
+        proteinPoints = try c.decodeIfPresent(Double.self, forKey: .proteinPoints) ?? 0
+        carbPoints = try c.decodeIfPresent(Double.self, forKey: .carbPoints) ?? 0
+        fatPoints = try c.decodeIfPresent(Double.self, forKey: .fatPoints) ?? 0
+        alcoholPoints = try c.decodeIfPresent(Double.self, forKey: .alcoholPoints) ?? 0
+        cheatPoints = try c.decodeIfPresent(Double.self, forKey: .cheatPoints) ?? 0
+        fiberGrams = try c.decodeIfPresent(Double.self, forKey: .fiberGrams)
+        waterMilliliters = try c.decodeIfPresent(Double.self, forKey: .waterMilliliters)
+        label = try c.decode(String.self, forKey: .label)
+        emoji = try c.decodeIfPresent(String.self, forKey: .emoji)
+        note = try c.decodeIfPresent(String.self, forKey: .note)
+        status = try c.decodeIfPresent(PlannedGramMealStatus.self, forKey: .status) ?? .pending
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt)
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt)
+    }
+
+    /// Canonical Gram energy formula: (P*200) + (C*200) + (F*120) + (A*200) + (X*200) kcal.
+    public var estimatedCalories: Double {
+        (proteinPoints * 200) +
+        (carbPoints * 200) +
+        (fatPoints * 120) +
+        (alcoholPoints * 200) +
+        (cheatPoints * 200)
+    }
+
+    public func withStatus(_ newStatus: PlannedGramMealStatus, updatedAt: Date = Date()) -> PlannedGramMeal {
+        PlannedGramMeal(
+            id: id,
+            dateString: dateString,
+            proteinPoints: proteinPoints,
+            carbPoints: carbPoints,
+            fatPoints: fatPoints,
+            alcoholPoints: alcoholPoints,
+            cheatPoints: cheatPoints,
+            fiberGrams: fiberGrams,
+            waterMilliliters: waterMilliliters,
+            label: label,
+            emoji: emoji,
+            note: note,
+            status: newStatus,
+            createdAt: createdAt,
+            updatedAt: updatedAt
+        )
+    }
+}
+
+public enum GramMealValidationError: Error, LocalizedError, Equatable, Sendable {
+    case invalidDateString(String)
+    case emptyLabel
+    case negativeValue(String)
+    case exceedsUpperBound(String, Double)
+    case noPositiveValues
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidDateString(let raw):
+            return "Invalid dateString '\(raw)' (expected YYYY-MM-DD calendar date)"
+        case .emptyLabel:
+            return "Meal label must not be empty"
+        case .negativeValue(let field):
+            return "Field '\(field)' must be a finite non-negative number"
+        case .exceedsUpperBound(let field, let max):
+            return "Field '\(field)' exceeds upper bound (\(max))"
+        case .noPositiveValues:
+            return "Meal must include at least one positive macro point, fiber, or water value"
+        }
+    }
+}
+
+public enum GramMealValidator: Sendable {
+    public static let maxMacroPoints: Double = 25.0
+    public static let maxFiberGrams: Double = 200.0
+    public static let maxWaterMilliliters: Double = 10_000.0
+
+    public static func validate(_ meal: PlannedGramMeal) throws {
+        guard isValidDayString(meal.dateString) else {
+            throw GramMealValidationError.invalidDateString(meal.dateString)
+        }
+
+        let trimmedLabel = meal.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedLabel.isEmpty else {
+            throw GramMealValidationError.emptyLabel
+        }
+
+        let macroFields: [(String, Double)] = [
+            ("protein_points", meal.proteinPoints),
+            ("carb_points", meal.carbPoints),
+            ("fat_points", meal.fatPoints),
+            ("alcohol_points", meal.alcoholPoints),
+            ("cheat_points", meal.cheatPoints)
+        ]
+
+        var hasPositive = false
+        for (name, value) in macroFields {
+            guard value.isFinite, value >= 0 else {
+                throw GramMealValidationError.negativeValue(name)
+            }
+            guard value <= maxMacroPoints else {
+                throw GramMealValidationError.exceedsUpperBound(name, maxMacroPoints)
+            }
+            if value > 0 { hasPositive = true }
+        }
+
+        if let fiber = meal.fiberGrams {
+            guard fiber.isFinite, fiber >= 0 else {
+                throw GramMealValidationError.negativeValue("fiber_grams")
+            }
+            guard fiber <= maxFiberGrams else {
+                throw GramMealValidationError.exceedsUpperBound("fiber_grams", maxFiberGrams)
+            }
+            if fiber > 0 { hasPositive = true }
+        }
+
+        if let water = meal.waterMilliliters {
+            guard water.isFinite, water >= 0 else {
+                throw GramMealValidationError.negativeValue("water_milliliters")
+            }
+            guard water <= maxWaterMilliliters else {
+                throw GramMealValidationError.exceedsUpperBound("water_milliliters", maxWaterMilliliters)
+            }
+            if water > 0 { hasPositive = true }
+        }
+
+        guard hasPositive else {
+            throw GramMealValidationError.noPositiveValues
+        }
+    }
+
+    public static func isValidDayString(_ raw: String) -> Bool {
+        guard raw.count == 10 else { return false }
+        let parts = raw.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 3,
+              parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
+              parts.allSatisfy({ $0.allSatisfy(\.isASCII) && $0.allSatisfy(\.isNumber) }),
+              let date = BulkheadHealthCodec.date(fromDayString: raw, timeZone: TimeZone(secondsFromGMT: 0) ?? .current) else {
+            return false
+        }
+        return BulkheadHealthCodec.dayString(from: date, timeZone: TimeZone(secondsFromGMT: 0) ?? .current) == raw
+    }
+}
+
 // MARK: - Phase 2 Strength Logging HealthKit Metadata Seam
 
 /// Phase 2 seam for writing `.traditionalStrengthTraining` workouts to Apple Health with

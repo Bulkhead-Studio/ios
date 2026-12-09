@@ -8,7 +8,7 @@ private func callMCP(_ server: TelegraphMCPServer, _ payload: String) async thro
     return try JSONDecoder().decode(MCPResponse.self, from: out)
 }
 
-@Test func mcpInitializeAndToolsListExposeAllSixTelegraphTools() async throws {
+@Test func mcpInitializeAndToolsListExposeAllNineTelegraphTools() async throws {
     let tempDir = FileManager.default.temporaryDirectory
         .appendingPathComponent("telegraph-mcp-list-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -32,7 +32,10 @@ private func callMCP(_ server: TelegraphMCPServer, _ payload: String) async thro
         "get_sync_status",
         "schedule_watch_workout",
         "list_planned_workouts",
-        "cancel_planned_workout"
+        "cancel_planned_workout",
+        "log_gram_meal",
+        "list_gram_meals",
+        "cancel_gram_meal"
     ])
 }
 
@@ -203,4 +206,130 @@ private func callMCP(_ server: TelegraphMCPServer, _ payload: String) async thro
     ))
     #expect(deleteResp.result?.objectValue?["isError"]?.boolValue == false)
     #expect(try store.loadPlannedWorkout(id: planID) == nil)
+}
+
+@Test func mcpGramMealToolsValidateLogUpsertListAndCancelMeals() async throws {
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("telegraph-mcp-gram-meals-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let store = CoordinatedContainerFileStore(rootURL: tempDir)
+    let server = TelegraphMCPServer(store: store)
+    let mealID = UUID()
+
+    // 1. Valid log_gram_meal writes to inbox/gram-meals/ and surfaces in get_sync_status.
+    let logResp = try #require(await callMCP(
+        server,
+        """
+        {
+          "jsonrpc": "2.0",
+          "id": 30,
+          "method": "tools/call",
+          "params": {
+            "name": "log_gram_meal",
+            "arguments": {
+              "id": "\(mealID.uuidString)",
+              "date": "2026-12-09",
+              "label": "Steak + Potato",
+              "protein_points": 1.5,
+              "carb_points": 1,
+              "fat_points": 1,
+              "fiber_grams": 6,
+              "water_milliliters": 500,
+              "emoji": "🥩",
+              "note": "Post-workout dinner"
+            }
+          }
+        }
+        """
+    ))
+    #expect(logResp.result?.objectValue?["isError"]?.boolValue == false)
+    let saved = try #require(try store.loadGramMeal(id: mealID))
+    #expect(saved.estimatedCalories == 620.0)
+    #expect(saved.status == .pending)
+    #expect(saved.emoji == "🥩")
+
+    // 2. Idempotent upsert preserves createdAt and updates macros.
+    let upsertResp = try #require(await callMCP(
+        server,
+        """
+        {
+          "jsonrpc": "2.0",
+          "id": 31,
+          "method": "tools/call",
+          "params": {
+            "name": "log_gram_meal",
+            "arguments": {
+              "id": "\(mealID.uuidString)",
+              "date": "2026-12-09",
+              "label": "Ribeye + Sweet Potato",
+              "protein_points": 2.0,
+              "carb_points": 1.0,
+              "fat_points": 1.5
+            }
+          }
+        }
+        """
+    ))
+    #expect(upsertResp.result?.objectValue?["isError"]?.boolValue == false)
+    let upserted = try #require(try store.loadGramMeal(id: mealID))
+    #expect(upserted.label == "Ribeye + Sweet Potato")
+    #expect(upserted.estimatedCalories == 780.0)
+    #expect(upserted.createdAt == saved.createdAt)
+
+    // 3. Validation failures return isError=true and do not write invalid meals.
+    let negativeResp = try #require(await callMCP(
+        server,
+        #"{"jsonrpc":"2.0","id":32,"method":"tools/call","params":{"name":"log_gram_meal","arguments":{"label":"Bad","protein_points":-1}}}"#
+    ))
+    #expect(negativeResp.result?.objectValue?["isError"]?.boolValue == true)
+
+    let zeroResp = try #require(await callMCP(
+        server,
+        #"{"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"log_gram_meal","arguments":{"label":"Empty"}}}"#
+    ))
+    #expect(zeroResp.result?.objectValue?["isError"]?.boolValue == true)
+
+    let badDateResp = try #require(await callMCP(
+        server,
+        #"{"jsonrpc":"2.0","id":34,"method":"tools/call","params":{"name":"log_gram_meal","arguments":{"date":"2026-02-30","label":"Bad Date","protein_points":1}}}"#
+    ))
+    #expect(badDateResp.result?.objectValue?["isError"]?.boolValue == true)
+
+    // 4. list_gram_meals returns only the valid pending meal, and get_sync_status counts it.
+    let listResp = try #require(await callMCP(
+        server,
+        #"{"jsonrpc":"2.0","id":35,"method":"tools/call","params":{"name":"list_gram_meals","arguments":{"status":"pending"}}}"#
+    ))
+    let listText = try #require(listResp.result?.objectValue?["content"]?.arrayValue?.first?.objectValue?["text"]?.stringValue)
+    let meals = try BulkheadHealthCodec.makeDecoder().decode([PlannedGramMeal].self, from: Data(listText.utf8))
+    #expect(meals.count == 1)
+    #expect(meals.first?.id == mealID)
+
+    let statusResp = try #require(await callMCP(
+        server,
+        #"{"jsonrpc":"2.0","id":36,"method":"tools/call","params":{"name":"get_sync_status","arguments":{}}}"#
+    ))
+    let statusText = try #require(statusResp.result?.objectValue?["content"]?.arrayValue?.first?.objectValue?["text"]?.stringValue)
+    #expect(statusText.contains("\"pendingGramMealsOnDisk\" : 1"))
+
+    // 5. Soft cancel marks `.cancelled` for Gram removal.
+    let softCancelResp = try #require(await callMCP(
+        server,
+        """
+        {"jsonrpc":"2.0","id":37,"method":"tools/call","params":{"name":"cancel_gram_meal","arguments":{"id":"\(mealID.uuidString)"}}}
+        """
+    ))
+    #expect(softCancelResp.result?.objectValue?["isError"]?.boolValue == false)
+    #expect(try store.loadGramMeal(id: mealID)?.status == .cancelled)
+
+    // 6. Hard delete removes the inbox file.
+    let hardDeleteResp = try #require(await callMCP(
+        server,
+        """
+        {"jsonrpc":"2.0","id":38,"method":"tools/call","params":{"name":"cancel_gram_meal","arguments":{"id":"\(mealID.uuidString)","hard_delete":true}}}
+        """
+    ))
+    #expect(hardDeleteResp.result?.objectValue?["isError"]?.boolValue == false)
+    #expect(try store.loadGramMeal(id: mealID) == nil)
 }
