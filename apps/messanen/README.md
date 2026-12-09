@@ -42,4 +42,4 @@ Incoming Unknown SMS/RCS ─▶ ILMessageFilterExtension (<2 ms, 0 network) ─�
 - [`MessageFilterExtension/`](MessageFilterExtension/MessageFilterExtension.swift) — Sandboxed `ILMessageFilterExtension` (`MessanenCore` only, read-only App Group, zero network, `<2 ms`).
 - [`ReporterExtension/`](ReporterExtension/MessanenReporterViewController.swift) & [`ControlExtension/`](ControlExtension/MessanenControlsBundle.swift) — In-Messages `ILClassificationUIExtension` and Control Center controls styled with `BulkheadUI`.
 - [`Config/Base.xcconfig`](Config/Base.xcconfig) — Inherits root [`../../Config/Base.xcconfig`](../../Config/Base.xcconfig) and root `Config/LocalSigning.xcconfig`.
-- [`DECISIONS.md`](DECISIONS.md) — Architectural choices and rejected alternatives.
+- [`DECISIONS.md`](../../DECISIONS.md) & [`.agents/skills/messanen-sms-extensions/`](../../.agents/skills/messanen-sms-extensions/SKILL.md) — Architectural decisions, workflow, and empirical iOS 26/27 gotchas.
