@@ -1,7 +1,8 @@
-// HistorySheet.swift — Apple Health archive inspector, waist attachment, and atomic Poise deletion sheet.
-// INVARIANT: Uses standard lazy List (no stacked glass on rows); only Poise-owned rows permit swipe delete.
+// HistorySheet.swift — Apple Health archive inspector, waist attachment, and atomic Tare deletion sheet.
+// INVARIANT: Uses standard lazy List (no stacked glass on rows); only Tare-owned rows permit swipe delete.
 // WHY: HealthKit enforces per-source ownership; tapping any row allows attaching Apple Health Waist Circumference.
 
+import BulkheadUI
 import SwiftUI
 
 struct HistorySheet: View {
@@ -31,7 +32,7 @@ struct HistorySheet: View {
                                         .monospacedDigit()
                                     Text("\(src.fatCount) fat · \(src.waistCount) waist")
                                         .font(.system(size: 11, design: .rounded))
-                                        .foregroundStyle(src.fatCount > 0 ? Color.secondary : Color.orange)
+                                        .foregroundStyle(src.fatCount > 0 ? Color.secondary : BulkheadPalette.marineBrass)
                                         .monospacedDigit()
                                 }
                             }
@@ -81,14 +82,14 @@ struct HistorySheet: View {
                                         if item.capturedInBackground {
                                             Image(systemName: "lock.fill")
                                                 .font(.system(size: 10))
-                                                .foregroundStyle(.mint)
+                                                .foregroundStyle(BulkheadPalette.gaugeEmerald)
                                         }
                                     }
                                 }
 
                                 Spacer()
 
-                                if !item.isOwnedByPoise {
+                                if !item.isOwnedByTare {
                                     Text(item.sourceName)
                                         .font(.system(size: 11, weight: .medium, design: .rounded))
                                         .foregroundStyle(.secondary)
@@ -99,8 +100,8 @@ struct HistorySheet: View {
                             }
                         }
                         .buttonStyle(.plain)
-                        .swipeActions(edge: .trailing, allowsFullSwipe: item.isOwnedByPoise) {
-                            if item.isOwnedByPoise {
+                        .swipeActions(edge: .trailing, allowsFullSwipe: item.isOwnedByTare) {
+                            if item.isOwnedByTare {
                                 Button(role: .destructive) {
                                     Task { _ = await engine.deleteWeighIn(item) }
                                 } label: {

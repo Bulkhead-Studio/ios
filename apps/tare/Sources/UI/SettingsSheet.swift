@@ -2,6 +2,7 @@
 // INVARIANT: Raw impedance telemetry and calibration controls stay off the main screen.
 // WHY: Preserves 6-year longitudinal Feelfit/DXA continuity via Athlete Mode + exact 0.1% baseline lock.
 
+import BulkheadUI
 import SwiftUI
 
 struct SettingsSheet: View {
@@ -58,7 +59,7 @@ struct SettingsSheet: View {
                                 Spacer()
                                 Text(eng.pendingTargetFatPercent != nil ? "Armed" : "Next weigh-in")
                                     .font(.system(.footnote, design: .rounded))
-                                    .foregroundStyle(.mint)
+                                    .foregroundStyle(BulkheadPalette.gaugeEmerald)
                             }
                         }
                     }
@@ -83,7 +84,7 @@ struct SettingsSheet: View {
                     if let learned = eng.profile.learnedBaseline, eng.profile.formula == .learned {
                         Text(String(format: "Fitted on-device to %d %@ records in Apple Health (R² %.4f · ±%.2f%% MAE). Scales seamlessly across your full weight range.", learned.sampleCount, learned.sourceName, learned.rSquared, learned.maePercent))
                     } else if let ext = eng.audit.latestExternalFat {
-                        Text(String(format: "Latest %@ in Apple Health: %.1f%% (%@). Poise preserves your multi-year baseline continuity.", ext.sourceName, ext.fatPercent, ContentView.formatCalmTimestamp(ext.date)))
+                        Text(String(format: "Latest %@ in Apple Health: %.1f%% (%@). Tare preserves your multi-year baseline continuity.", ext.sourceName, ext.fatPercent, ContentView.formatCalmTimestamp(ext.date)))
                     } else {
                         Text("Matches your scale's raw impedance to your longitudinal baseline.")
                     }

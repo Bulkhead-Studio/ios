@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Poise</string>
+	<string>Tare</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -27,7 +27,7 @@
 	<key>NSHealthShareUsageDescription</key>
 	<string>Reads your weight and body composition history plus height, age, and biological sex from Apple Health.</string>
 	<key>NSHealthUpdateUsageDescription</key>
-	<string>Saves weight, body fat, BMI, and lean mass directly to Apple Health.</string>
+	<string>Saves weight, body fat, BMI, lean mass, and waist circumference directly to Apple Health.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>bluetooth-central</string>
