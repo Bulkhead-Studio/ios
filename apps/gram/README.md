@@ -1,6 +1,16 @@
 # Gram (`apps/gram`)
 
-Frictionless native iOS 26/27 nutrition & macro/point tracker writing directly to Apple Health (`HKQuantityTypeIdentifierDietary*`) with zero cloud accounts, zero telemetry, and zero proprietary food-database lock-in.
+Frictionless native iOS 26/27 macro-point nutrition tracker (`(P × 200) + (C × 200) + (F × 120) + (A × 200) + (X × 200)` kcal) built with `BulkheadCore`, `BulkheadUI`, Liquid Glass, SwiftData, and WidgetKit.
 
-- **Kernel:** Apple Health (`DietaryEnergyConsumed`, `DietaryProtein`, `DietaryCarbohydrates`, `DietaryFatTotal`, `DietaryFiber`, `DietaryWater`) — automatically surfaced to AI coaches through `tools/telegraph-mcp`.
-- **Legacy reference:** [`legacy-points/`](legacy-points/) holds the prior iOS 26 SwiftUI + SwiftData + Widget prototype and spec (`legacy-points/spec/points-app-spec.md`) for porting to `BulkheadUI` + Apple Health SoT.
+## Architecture
+
+- **Apple Health kernel:** Writes daily totals directly to `DietaryEnergyConsumed`, `DietaryProtein`, `DietaryCarbohydrates`, `DietaryFatTotal`, plus optional `DietaryFiber` and `DietaryWater` via `HKMetadataKeySyncIdentifier` + monotonic `HKMetadataKeySyncVersion` ([`HealthKitNutritionSync.swift`](Gram/Services/HealthKitNutritionSync.swift)) — zero duplicate samples, lock-screen safe, and automatically readable by `tools/telegraph-mcp`.
+- **Zero duplicate weight DB:** Reads `bodyMass` live from Apple Health (written by `Tare` or scales) for 10-day EMA trend charts ([`HealthKitService.swift`](Gram/Services/HealthKitService.swift)).
+- **Privacy:** Zero network calls, zero network entitlements, zero telemetry ("Data Not Collected").
+
+## Build & Test
+
+```sh
+cd apps/gram && xcodegen generate
+xcodebuild -project Gram.xcodeproj -scheme Gram -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+```
