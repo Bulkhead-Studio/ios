@@ -1,6 +1,6 @@
 // GramRootView — Full-bleed Bulkhead Studio Naval Metal + Liquid Glass single-canvas nutrition instrument.
-// INVARIANT: Zero blocking onboarding, zero tab-bar clutter; every mutation syncs SwiftData, WidgetKit, and Apple Health.
-// WHY: Aligns Gram with Tare and Messanen's signature floating Liquid Glass craft and instant <3s thumb logging.
+// INVARIANT: Zero overlapping scroll collisions; balanced non-scrolling instrument frame matching Tare's calm geometry.
+// WHY: Keeps the hero dial, macro telemetry, latest-entry strip, and unified glass dock cleanly separated with zero clipped text.
 
 import BulkheadUI
 import SwiftData
@@ -34,7 +34,6 @@ struct GramRootView: View {
     @State private var showLogMeal = false
     @State private var showCheatMeal = false
     @State private var showUndoAlert = false
-    @State private var editingRow: EntryRow?
     @State private var balanceBanner: String?
     @State private var targetReachedTrigger = 0
     @State private var overTargetTrigger = 0
@@ -87,22 +86,14 @@ struct GramRootView: View {
         }
     }
 
-    private var recentRows: [EntryRow] {
-        guard let entries = currentLog?.entries, !entries.isEmpty else { return [] }
-        var seen = Set<UUID>()
-        var result: [EntryRow] = []
+    private var latestRow: EntryRow? {
+        guard let entries = currentLog?.entries, !entries.isEmpty else { return nil }
         let sorted = entries.sorted { $0.timestamp > $1.timestamp }
-        for entry in sorted {
-            if let gid = entry.mealGroupId {
-                if seen.contains(gid) { continue }
-                seen.insert(gid)
-                result.append(.meal(sorted.filter { $0.mealGroupId == gid }))
-            } else {
-                result.append(.single(entry))
-            }
-            if result.count == 5 { break }
+        guard let newest = sorted.first else { return nil }
+        if let gid = newest.mealGroupId {
+            return .meal(sorted.filter { $0.mealGroupId == gid })
         }
-        return result
+        return .single(newest)
     }
 
     private var cheatMealPreset: DayTargets {
@@ -145,42 +136,43 @@ struct GramRootView: View {
                     .padding(.horizontal, 18)
                     .padding(.top, 8)
 
-                ScrollView {
-                    VStack(spacing: 22) {
-                        HeroTelemetryDial(
-                            currentCalories: currentCalories,
-                            targetCalories: targetCalories,
-                            metrics: ringMetrics,
-                            statusTint: statusTint
-                        )
-                        .padding(.top, 10)
+                Spacer(minLength: 16)
 
-                        macroTelemetryStrip
-
-                        if hasExtrasOrBanner {
-                            extrasAndStatusRibbon
-                        }
-
-                        todayLogPreviewCard
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.bottom, 112)
-                }
-                .scrollIndicators(.hidden)
-            }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if canTrackSelectedDate {
-                TodayActionDockView(
-                    increment: increment,
-                    proteinCurrent: currentLog?.proteinPoints ?? 0,
-                    carbCurrent: currentLog?.carbPoints ?? 0,
-                    fatCurrent: currentLog?.fatPoints ?? 0,
-                    onAddMacro: { category, delta in
-                        addPoints(delta, to: category)
-                    },
-                    onCustom: { showCustomDial = true }
+                HeroTelemetryDial(
+                    currentCalories: currentCalories,
+                    targetCalories: targetCalories,
+                    metrics: ringMetrics,
+                    statusTint: statusTint
                 )
+
+                macroTelemetryRow
+                    .padding(.top, 26)
+                    .padding(.horizontal, 20)
+
+                if hasExtrasOrBanner {
+                    extrasAndStatusRibbon
+                        .padding(.top, 14)
+                        .padding(.horizontal, 20)
+                }
+
+                Spacer(minLength: 20)
+
+                latestEntryBar
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 14)
+
+                if canTrackSelectedDate {
+                    TodayActionDockView(
+                        increment: increment,
+                        proteinCurrent: currentLog?.proteinPoints ?? 0,
+                        carbCurrent: currentLog?.carbPoints ?? 0,
+                        fatCurrent: currentLog?.fatPoints ?? 0,
+                        onAddMacro: { category, delta in
+                            addPoints(delta, to: category)
+                        },
+                        onCustom: { showCustomDial = true }
+                    )
+                }
             }
         }
         .onShake {
@@ -284,24 +276,6 @@ struct GramRootView: View {
             .presentationDetents([.large])
             .presentationDragIndicator(.visible)
         }
-        .sheet(item: $editingRow) { row in
-            EntryEditSheet(
-                row: row,
-                onSave: {
-                    if let log = currentLog {
-                        log.recalculateTotals()
-                        commitSync(for: log)
-                    }
-                },
-                onDelete: {
-                    switch row {
-                    case .single(let e): deleteEntry(e)
-                    case .meal(let g): g.forEach { deleteEntry($0) }
-                    }
-                }
-            )
-            .presentationDragIndicator(.visible)
-        }
         .alert("Undo last entry?", isPresented: $showUndoAlert) {
             Button("Undo", role: .destructive) { undoLastEntry() }
             Button("Cancel", role: .cancel) {}
@@ -326,16 +300,16 @@ struct GramRootView: View {
                 : Color(red: 0.95, green: 0.97, blue: 0.99))
 
             Circle()
-                .fill(statusTint.opacity(colorScheme == .dark ? 0.28 : 0.18))
+                .fill(statusTint.opacity(colorScheme == .dark ? 0.26 : 0.18))
                 .frame(width: 340, height: 340)
                 .blur(radius: 96)
-                .offset(x: -95, y: -210)
+                .offset(x: -95, y: -200)
 
             Circle()
-                .fill(PointCategory.protein.color.opacity(colorScheme == .dark ? 0.20 : 0.12))
+                .fill(PointCategory.protein.color.opacity(colorScheme == .dark ? 0.18 : 0.12))
                 .frame(width: 300, height: 300)
                 .blur(radius: 104)
-                .offset(x: 115, y: 185)
+                .offset(x: 115, y: 195)
         }
         .animation(.easeInOut(duration: 0.75), value: statusTint)
     }
@@ -414,36 +388,36 @@ struct GramRootView: View {
         }
     }
 
-    // MARK: - Breathable Macro Telemetry Strip (Icon-First, Zero Box Clutter)
+    // MARK: - Open, Box-Free Macro Telemetry Row (Tare secondaryMetrics craft)
 
-    private var macroTelemetryStrip: some View {
+    private var macroTelemetryRow: some View {
         HStack(spacing: 0) {
             ForEach(ringMetrics) { metric in
-                VStack(spacing: 3) {
-                    HStack(spacing: 4) {
+                VStack(spacing: 4) {
+                    HStack(spacing: 5) {
                         Circle()
                             .fill(metric.category.color)
                             .frame(width: 6, height: 6)
                         Text(metric.category.displayName)
-                            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
                             .foregroundStyle(.secondary)
                     }
 
                     HStack(alignment: .firstTextBaseline, spacing: 2) {
                         Text(metric.current.pointString)
-                            .font(.system(size: 21, weight: .bold, design: .rounded))
+                            .font(.system(size: 24, weight: .bold, design: .rounded))
                             .monospacedDigit()
                             .contentTransition(.numericText(value: metric.current))
                             .foregroundStyle(.primary)
 
                         Text("/\(metric.target.pointString)")
-                            .font(.system(size: 12, weight: .medium, design: .rounded))
+                            .font(.system(size: 13, weight: .medium, design: .rounded))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }
 
                     Text("~\(Int(metric.grams.rounded()))g")
-                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(metric.category.color)
                         .contentTransition(.numericText(value: metric.grams))
@@ -451,9 +425,6 @@ struct GramRootView: View {
                 .frame(maxWidth: .infinity)
             }
         }
-        .padding(.vertical, 12)
-        .padding(.horizontal, 8)
-        .glassEffect(.regular, in: .rect(cornerRadius: BulkheadMetrics.cardCornerRadius))
     }
 
     // MARK: - Extras & Auto-Balance Ribbon
@@ -484,20 +455,18 @@ struct GramRootView: View {
             let water = currentLog?.waterMilliliters ?? 0
 
             if alcohol > 0 || cheat > 0 || fiber > 0 || water > 0 {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        if alcohol > 0 {
-                            statusPill(icon: PointCategory.alcohol.systemImage, text: "\(alcohol.pointString)A", tint: PointCategory.alcohol.color)
-                        }
-                        if cheat > 0 {
-                            statusPill(icon: PointCategory.cheat.systemImage, text: "\(cheat.pointString)X", tint: PointCategory.cheat.color)
-                        }
-                        if fiber > 0 {
-                            statusPill(icon: "leaf.fill", text: "\(Int(fiber.rounded()))g fiber", tint: BulkheadPalette.gaugeEmerald)
-                        }
-                        if water > 0 {
-                            statusPill(icon: "drop.fill", text: "\(Int(water.rounded())) mL", tint: .cyan)
-                        }
+                HStack(spacing: 8) {
+                    if alcohol > 0 {
+                        statusPill(icon: PointCategory.alcohol.systemImage, text: "\(alcohol.pointString)A", tint: PointCategory.alcohol.color)
+                    }
+                    if cheat > 0 {
+                        statusPill(icon: PointCategory.cheat.systemImage, text: "\(cheat.pointString)X", tint: PointCategory.cheat.color)
+                    }
+                    if fiber > 0 {
+                        statusPill(icon: "leaf.fill", text: "\(Int(fiber.rounded()))g fiber", tint: BulkheadPalette.gaugeEmerald)
+                    }
+                    if water > 0 {
+                        statusPill(icon: "drop.fill", text: "\(Int(water.rounded())) mL", tint: .cyan)
                     }
                 }
             }
@@ -513,71 +482,130 @@ struct GramRootView: View {
             .background(tint.opacity(0.14), in: .capsule)
     }
 
-    // MARK: - Inline Today Timeline Preview Card
+    // MARK: - Compact Single-Row Activity Bar (Zero Scroll Collision)
 
-    private var todayLogPreviewCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Label("Today's Log", systemImage: "list.bullet")
-                    .font(.system(size: 13, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.secondary)
+    private var latestEntryBar: some View {
+        HStack(spacing: 10) {
+            if let latestRow {
+                Button {
+                    showHistory = true
+                } label: {
+                    HStack(spacing: 10) {
+                        latestRowBadge(for: latestRow)
 
-                Spacer()
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(latestRowTitle(latestRow))
+                                .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
 
-                if !(currentLog?.entries.isEmpty ?? true) {
-                    Button {
-                        showHistory = true
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text("All (\(currentLog?.entries.count ?? 0))")
-                            Image(systemName: "chevron.right")
-                                .font(.caption2.weight(.bold))
+                            Text(latestRowSubtitle(latestRow))
+                                .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
-                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                        .foregroundStyle(statusTint)
+
+                        Spacer(minLength: 4)
+
+                        HStack(spacing: 3) {
+                            Text("\(currentLog?.entries.count ?? 0)")
+                                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10, weight: .bold))
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(Color.primary.opacity(0.06), in: .capsule)
+                    }
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+
+                if isViewingToday {
+                    Button {
+                        undoTrigger += 1
+                        undoLastEntry()
+                    } label: {
+                        Image(systemName: "arrow.uturn.backward")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 32, height: 32)
+                            .background(Color.primary.opacity(0.06), in: .circle)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Undo last entry")
                 }
-            }
-            .padding(.horizontal, 4)
-
-            if recentRows.isEmpty {
-                HStack(spacing: 12) {
-                    Image(systemName: "hand.tap.fill")
-                        .font(.title3)
-                        .foregroundStyle(statusTint)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Tap P, C, or F below")
-                            .font(.subheadline.weight(.semibold))
-                        Text("Swipe down to subtract · Hold for wheel · Shake to undo")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                }
-                .padding(14)
-                .background(
-                    Color(.secondarySystemGroupedBackground).opacity(colorScheme == .dark ? 0.65 : 0.85),
-                    in: .rect(cornerRadius: 18)
-                )
             } else {
-                VStack(spacing: 0) {
-                    ForEach(Array(recentRows.enumerated()), id: \.element.id) { index, row in
-                        EntryRowView(row: row) {
-                            editingRow = row
-                        }
-                        if index < recentRows.count - 1 {
-                            Divider()
-                                .padding(.leading, 56)
-                        }
-                    }
+                HStack(spacing: 8) {
+                    Image(systemName: "hand.tap")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(statusTint)
+
+                    Text("Tap to add · Swipe down to subtract · Hold for wheel")
+                        .font(.system(size: 12, weight: .medium, design: .rounded))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
-                .background(
-                    Color(.secondarySystemGroupedBackground).opacity(colorScheme == .dark ? 0.55 : 0.88),
-                    in: .rect(cornerRadius: 18)
-                )
-                .clipShape(.rect(cornerRadius: 18))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 4)
             }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(
+            Color(.secondarySystemGroupedBackground).opacity(colorScheme == .dark ? 0.50 : 0.78),
+            in: .capsule
+        )
+    }
+
+    @ViewBuilder
+    private func latestRowBadge(for row: EntryRow) -> some View {
+        switch row {
+        case .single(let entry):
+            if let emoji = entry.emoji {
+                Text(emoji)
+                    .font(.subheadline)
+                    .frame(width: 30, height: 30)
+                    .background(entry.category.color.opacity(0.14), in: .circle)
+            } else {
+                Text(entry.category.letter)
+                    .font(.system(size: 12, weight: .heavy, design: .rounded))
+                    .foregroundStyle(entry.category.color)
+                    .frame(width: 30, height: 30)
+                    .background(entry.category.color.opacity(0.15), in: .circle)
+            }
+        case .meal(let group):
+            Text(group.first?.emoji ?? "🍽️")
+                .font(.subheadline)
+                .frame(width: 30, height: 30)
+                .background(BulkheadPalette.gaugeEmerald.opacity(0.14), in: .circle)
+        }
+    }
+
+    private func latestRowTitle(_ row: EntryRow) -> String {
+        switch row {
+        case .single(let entry):
+            let sign = entry.delta >= 0 ? "+" : ""
+            return "\(entry.label ?? entry.category.displayName)  \(sign)\(entry.delta.pointString)\(entry.category.letter)"
+        case .meal(let group):
+            return group.first?.label ?? "Meal"
+        }
+    }
+
+    private func latestRowSubtitle(_ row: EntryRow) -> String {
+        switch row {
+        case .single(let entry):
+            return entry.timestamp.formatted(.dateTime.hour().minute())
+        case .meal(let group):
+            let chips = group
+                .sorted { $0.category.sortOrder < $1.category.sortOrder }
+                .map { "\($0.delta >= 0 ? "+" : "")\($0.delta.pointString)\($0.category.letter)" }
+                .joined(separator: " ")
+            let time = (group.first?.timestamp ?? .now).formatted(.dateTime.hour().minute())
+            return "\(chips) · \(time)"
         }
     }
 
@@ -614,19 +642,19 @@ struct GramRootView: View {
         commitSync(for: log)
     }
 
-    private func deleteEntry(_ entry: PointEntry) {
-        guard let log = currentLog else { return }
-        log.entries.removeAll { $0.id == entry.id }
-        context.delete(entry)
-        log.recalculateTotals()
-        commitSync(for: log)
-    }
-
     private func undoLastEntry() {
         guard let log = currentLog,
               let last = log.entries.sorted(by: { $0.timestamp > $1.timestamp }).first else { return }
-        log.entries.removeAll { $0.id == last.id }
-        context.delete(last)
+        if let gid = last.mealGroupId {
+            let mealEntries = log.entries.filter { $0.mealGroupId == gid }
+            log.entries.removeAll { $0.mealGroupId == gid }
+            for entry in mealEntries {
+                context.delete(entry)
+            }
+        } else {
+            log.entries.removeAll { $0.id == last.id }
+            context.delete(last)
+        }
         log.recalculateTotals()
         commitSync(for: log)
     }

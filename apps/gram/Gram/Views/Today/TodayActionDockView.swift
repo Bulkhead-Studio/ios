@@ -1,6 +1,6 @@
-// TodayActionDockView — Unified Liquid Glass thumb-zone action dock for <3s macro logging.
-// INVARIANT: Sibling glass controls live in one GlassEffectContainer(spacing:) with @Namespace IDs.
-// WHY: Tap (+inc), swipe-down (-inc with drag hint), and long-press (wheel) deliver instant tactile control.
+// TodayActionDockView — Single unified Liquid Glass capsule dock sitting cleanly in the thumb zone (zero overlap).
+// INVARIANT: One continuous machined glass pill (never 4 chunky overlapping squircles) with tap (+inc), swipe-down (-inc), and hold (wheel).
+// WHY: Eliminates visual collision and aligns Gram's primary control bar with iOS 26/27 first-party hardware craft.
 
 import BulkheadUI
 import SwiftUI
@@ -13,7 +13,6 @@ struct TodayActionDockView: View {
     let onAddMacro: (PointCategory, Double) -> Void
     let onCustom: () -> Void
 
-    @Namespace private var dockNS
     @State private var addTrigger = 0
     @State private var subtractTrigger = 0
 
@@ -27,43 +26,54 @@ struct TodayActionDockView: View {
     }
 
     var body: some View {
-        GlassEffectContainer(spacing: BulkheadMetrics.glassGroupSpacing) {
-            HStack(spacing: BulkheadMetrics.glassGroupSpacing) {
-                ForEach([PointCategory.protein, .carb, .fat], id: \.self) { category in
-                    MacroDockButton(
-                        category: category,
-                        increment: increment,
-                        canDecrement: current(for: category) > 0,
-                        onAdd: { delta in
-                            if delta < 0 {
-                                subtractTrigger += 1
-                            } else {
-                                addTrigger += 1
-                            }
-                            onAddMacro(category, delta)
+        HStack(spacing: 4) {
+            ForEach([PointCategory.protein, .carb, .fat], id: \.self) { category in
+                MacroDockSegment(
+                    category: category,
+                    increment: increment,
+                    canDecrement: current(for: category) > 0,
+                    onAdd: { delta in
+                        if delta < 0 {
+                            subtractTrigger += 1
+                        } else {
+                            addTrigger += 1
                         }
-                    )
-                    .glassEffectID(category.rawValue, in: dockNS)
-                }
-
-                CustomDockButton {
-                    addTrigger += 1
-                    onCustom()
-                }
-                .glassEffectID("custom", in: dockNS)
+                        onAddMacro(category, delta)
+                    }
+                )
             }
+
+            Capsule()
+                .fill(Color.primary.opacity(0.12))
+                .frame(width: 1, height: 28)
+                .padding(.horizontal, 2)
+
+            Button {
+                addTrigger += 1
+                onCustom()
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 48, height: 48)
+                    .background(Color.primary.opacity(0.08), in: .circle)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Meals, Extras & Custom Entry")
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 6)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 7)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .padding(.horizontal, 18)
         .padding(.bottom, 10)
         .sensoryFeedback(.impact(weight: .medium), trigger: addTrigger)
         .sensoryFeedback(.impact(weight: .light), trigger: subtractTrigger)
     }
 }
 
-// MARK: - Macro Dock Button
+// MARK: - Macro Dock Segment
 
-private struct MacroDockButton: View {
+private struct MacroDockSegment: View {
     let category: PointCategory
     let increment: Double
     let canDecrement: Bool
@@ -75,29 +85,38 @@ private struct MacroDockButton: View {
     @State private var dragOffsetY: CGFloat = 0
 
     var body: some View {
-        VStack(spacing: 5) {
+        HStack(spacing: 7) {
             ZStack {
                 Circle()
-                    .fill(category.color.gradient)
-                    .frame(width: 34, height: 34)
+                    .fill(category.color.opacity(0.18))
+                    .frame(width: 30, height: 30)
+
+                Circle()
+                    .strokeBorder(category.color.opacity(0.75), lineWidth: 1.5)
+                    .frame(width: 30, height: 30)
 
                 Text(category.letter)
-                    .font(.system(size: 16, weight: .heavy, design: .rounded))
-                    .foregroundStyle(.white)
+                    .font(.system(size: 13.5, weight: .heavy, design: .rounded))
+                    .foregroundStyle(category.color)
             }
 
             Text("+\(increment.pointString)")
-                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .font(.system(size: 13, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 10)
-        .contentShape(.rect(cornerRadius: 20))
-        .glassEffect(.regular.tint(category.color.opacity(0.16)).interactive(), in: .rect(cornerRadius: 20))
+        .frame(height: 48)
+        .background(
+            isPressed ? category.color.opacity(0.16) : Color.clear,
+            in: .capsule
+        )
+        .contentShape(.capsule)
         .scaleEffect(isPressed ? 0.94 : 1.0)
-        .offset(y: min(max(dragOffsetY * 0.28, 0), 9))
-        .animation(.spring(duration: 0.22, bounce: 0.28), value: isPressed)
+        .offset(y: min(max(dragOffsetY * 0.25, 0), 7))
+        .animation(.spring(duration: 0.2, bounce: 0.28), value: isPressed)
         .onTapGesture {
             pulsePress()
             onAdd(increment)
@@ -107,7 +126,7 @@ private struct MacroDockButton: View {
             showPicker = true
         }
         .gesture(
-            DragGesture(minimumDistance: 22)
+            DragGesture(minimumDistance: 20)
                 .onChanged { value in
                     if canDecrement && value.translation.height > 0 && abs(value.translation.height) > abs(value.translation.width) {
                         dragOffsetY = value.translation.height
@@ -149,37 +168,5 @@ private struct MacroDockButton: View {
             try? await Task.sleep(for: .milliseconds(110))
             isPressed = false
         }
-    }
-}
-
-// MARK: - Custom Dock Button
-
-private struct CustomDockButton: View {
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            VStack(spacing: 5) {
-                ZStack {
-                    Circle()
-                        .fill(BulkheadPalette.hullSteel.opacity(0.22))
-                        .frame(width: 34, height: 34)
-
-                    Image(systemName: "plus")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundStyle(.primary)
-                }
-
-                Text("More")
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 10)
-            .contentShape(.rect(cornerRadius: 20))
-            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 20))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Meals, Extras & Custom Entry")
     }
 }
