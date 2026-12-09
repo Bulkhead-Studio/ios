@@ -10,10 +10,118 @@ struct HistorySheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var readOnlyNotice: String?
     @State private var attachTarget: HealthWeighIn?
+    @State private var approvingIDs: Set<UUID> = []
+    @State private var heldSyncError: String?
 
     var body: some View {
         NavigationStack {
             List {
+                if !engine.heldWeighIns.isEmpty {
+                    Section {
+                        ForEach(engine.heldWeighIns) { held in
+                            let preview = BodyComposition.compute(
+                                weightKg: held.weightKg,
+                                impedanceOhm: held.impedanceOhm,
+                                profile: engine.profile
+                            )
+                            let isApproving = approvingIDs.contains(held.id)
+
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                        Text(held.weightKg, format: .number.precision(.fractionLength(2)))
+                                            .font(.system(size: 17, weight: .semibold, design: .rounded))
+                                            .monospacedDigit()
+                                            .foregroundStyle(.primary)
+                                        Text("kg")
+                                            .font(.system(size: 12, weight: .medium, design: .rounded))
+                                            .foregroundStyle(.secondary)
+
+                                        Text(String(format: "%+.1f kg", held.deltaKg))
+                                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                            .monospacedDigit()
+                                            .foregroundStyle(BulkheadPalette.marineBrass)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(BulkheadPalette.marineBrass.opacity(0.16), in: Capsule())
+
+                                        if let fat = preview.bodyFatPercent {
+                                            Text(String(format: "· %.1f%%", fat))
+                                                .font(.system(size: 12, weight: .medium, design: .rounded))
+                                                .foregroundStyle(.secondary)
+                                                .monospacedDigit()
+                                        }
+                                    }
+
+                                    HStack(spacing: 6) {
+                                        Text(ContentView.formatCalmTimestamp(held.date))
+                                            .font(.system(size: 12, design: .rounded))
+                                            .foregroundStyle(.secondary)
+
+                                        if held.capturedInBackground {
+                                            Image(systemName: "lock.fill")
+                                                .font(.system(size: 10))
+                                                .foregroundStyle(BulkheadPalette.marineBrass)
+                                        }
+                                    }
+                                }
+
+                                Spacer(minLength: 8)
+
+                                HStack(spacing: 8) {
+                                    Button {
+                                        approveHeld(held)
+                                    } label: {
+                                        if isApproving {
+                                            ProgressView()
+                                                .controlSize(.small)
+                                        } else {
+                                            Text("Sync")
+                                                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                        }
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                    .tint(BulkheadPalette.gaugeEmerald)
+                                    .disabled(isApproving)
+
+                                    Button(role: .destructive) {
+                                        engine.discardHeldWeighIn(held)
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .font(.system(size: 12.5, weight: .semibold))
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .disabled(isApproving)
+                                    .accessibilityLabel("Discard Held Weigh-In")
+                                }
+                            }
+                            .padding(.vertical, 2)
+                            .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                                Button {
+                                    approveHeld(held)
+                                } label: {
+                                    Label("Sync", systemImage: "checkmark.circle.fill")
+                                }
+                                .tint(BulkheadPalette.gaugeEmerald)
+                            }
+                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                Button(role: .destructive) {
+                                    engine.discardHeldWeighIn(held)
+                                } label: {
+                                    Label("Discard", systemImage: "trash")
+                                }
+                            }
+                        }
+                    } header: {
+                        Label("Held for Review", systemImage: "exclamationmark.shield.fill")
+                            .foregroundStyle(BulkheadPalette.marineBrass)
+                    } footer: {
+                        Text("Held locally and not synced to Apple Health until approved.")
+                    }
+                }
+
                 if !engine.audit.sources.isEmpty {
                     Section {
                         ForEach(engine.audit.sources) { src in
@@ -144,6 +252,26 @@ struct HistorySheet: View {
                 Button("OK", role: .cancel) {}
             } message: {
                 Text(readOnlyNotice ?? "")
+            }
+            .alert("Apple Health Sync Failed", isPresented: Binding(
+                get: { heldSyncError != nil },
+                set: { if !$0 { heldSyncError = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(heldSyncError ?? "")
+            }
+        }
+    }
+
+    private func approveHeld(_ held: HeldWeighIn) {
+        guard !approvingIDs.contains(held.id) else { return }
+        approvingIDs.insert(held.id)
+        Task {
+            let ok = await engine.approveHeldWeighIn(held)
+            approvingIDs.remove(held.id)
+            if !ok {
+                heldSyncError = "Could not write this weigh-in to Apple Health. Check Health permissions and try again."
             }
         }
     }

@@ -1,9 +1,10 @@
-// TareApp.swift — App entry point with synchronous CoreBluetooth restoration bootstrap.
-// INVARIANT: ScaleEngine.shared is instantiated in AppDelegate.didFinishLaunching before SwiftUI builds a Scene.
-// WHY: Ensures headless bluetooth-central background wakes always receive willRestoreState cleanly.
+// TareApp.swift — App entry point with synchronous CoreBluetooth restoration and notification action bootstrap.
+// INVARIANT: ScaleEngine.shared and UNUserNotificationCenter.delegate are wired in didFinishLaunching before Scene creation.
+// WHY: Ensures headless bluetooth-central wakes and Lock Screen / Apple Watch held-weigh-in actions run cleanly while locked.
 
 import SwiftUI
 import UIKit
+@preconcurrency import UserNotifications
 
 enum TareRuntime {
     static var isRunningUnitTests: Bool {
@@ -11,15 +12,58 @@ enum TareRuntime {
     }
 }
 
-final class TareAppDelegate: NSObject, UIApplicationDelegate {
+final class TareAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         if !TareRuntime.isRunningUnitTests {
-            _ = ScaleEngine.shared
+            let engine = ScaleEngine.shared
+            engine.health.registerNotificationCategories()
+            UNUserNotificationCenter.current().delegate = self
         }
         return true
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        if notification.request.content.categoryIdentifier == TareNotification.heldWeighInCategoryID {
+            completionHandler([.banner, .sound])
+        } else {
+            completionHandler([])
+        }
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let actionID = response.actionIdentifier
+        let heldIDString = response.notification.request.content.userInfo[TareNotification.heldWeighInIDKey] as? String
+        guard let heldIDString, let heldID = UUID(uuidString: heldIDString) else {
+            completionHandler()
+            return
+        }
+
+        // SAFETY: UNUserNotificationCenter guarantees completionHandler may be invoked on the main queue.
+        nonisolated(unsafe) let finish = completionHandler
+        Task { @MainActor in
+            defer { finish() }
+            switch actionID {
+            case TareNotification.approveActionID:
+                _ = await ScaleEngine.shared.approveHeldWeighIn(id: heldID)
+            case TareNotification.dismissActionID:
+                ScaleEngine.shared.discardHeldWeighIn(id: heldID)
+            case UNNotificationDefaultActionIdentifier:
+                ScaleEngine.shared.pendingOpenHeldSheet = true
+            default:
+                break
+            }
+        }
     }
 }
 

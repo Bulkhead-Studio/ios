@@ -90,6 +90,67 @@ struct SettingsSheet: View {
                     }
                 }
 
+                // Wrong-Person Weigh-In Guard
+                Section {
+                    Toggle(isOn: Binding(
+                        get: { eng.guardSettings.isEnabled },
+                        set: {
+                            var s = eng.guardSettings
+                            s.isEnabled = $0
+                            eng.updateGuardSettings(s)
+                        }
+                    )) {
+                        Label("Hold Unusual Weigh-Ins", systemImage: "exclamationmark.shield.fill")
+                    }
+
+                    if eng.guardSettings.isEnabled {
+                        Picker("Sensitivity", selection: Binding(
+                            get: { eng.guardSettings.sensitivity },
+                            set: {
+                                var s = eng.guardSettings
+                                s.sensitivity = $0
+                                eng.updateGuardSettings(s)
+                            }
+                        )) {
+                            ForEach(WeighInGuardSensitivity.allCases) { mode in
+                                Text(mode.label).tag(mode)
+                            }
+                        }
+
+                        if eng.guardSettings.sensitivity == .custom {
+                            Stepper(
+                                String(format: "Limit: ±%.1f kg", eng.guardSettings.customThresholdKg),
+                                value: Binding(
+                                    get: { eng.guardSettings.customThresholdKg },
+                                    set: {
+                                        var s = eng.guardSettings
+                                        s.customThresholdKg = ($0 * 2.0).rounded() / 2.0
+                                        eng.updateGuardSettings(s)
+                                    }
+                                ),
+                                in: WeighInGuardSettings.minCustomThresholdKg...WeighInGuardSettings.maxCustomThresholdKg,
+                                step: 0.5
+                            )
+                        }
+                    }
+                } header: {
+                    Label("Wrong-Person Guard", systemImage: "shield.lefthalf.filled")
+                } footer: {
+                    if !eng.guardSettings.isEnabled {
+                        Text("Disabled. All stable scale readings sync directly to Apple Health.")
+                    } else if let band = eng.currentGuardBand {
+                        Text(String(
+                            format: "Accepts %.1f–%.1f kg (±%.1f kg from your %.1f kg median). Held readings never sync to Apple Health until approved.",
+                            band.minAcceptedKg,
+                            band.maxAcceptedKg,
+                            band.thresholdKg,
+                            band.baselineKg
+                        ))
+                    } else {
+                        Text("Activates automatically after your first weigh-in sets a baseline. Held readings never sync to Apple Health until approved.")
+                    }
+                }
+
                 // Profile (auto-synced from Apple Health)
                 Section {
                     Stepper("Height: \(Int(eng.profile.heightCm.rounded())) cm", value: Binding(

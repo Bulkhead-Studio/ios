@@ -22,6 +22,7 @@ final class ScaleEngine: NSObject {
         case connecting
         case measuring
         case synced
+        case heldForReview
         case syncFailed
     }
 
@@ -31,6 +32,7 @@ final class ScaleEngine: NSObject {
         static let scaleMAC = "tare.scaleMAC.v1"
         static let driverID = "tare.driverID.v2"
         static let lastSaveEpoch = "tare.lastSaveEpoch.v1"
+        static let lastSaveWeightKg = "tare.lastSaveWeightKg.v1"
         static let pendingTargetFat = "tare.pendingTargetFat.v2"
     }
 
@@ -42,7 +44,12 @@ final class ScaleEngine: NSObject {
     private(set) var weighIns: [HealthWeighIn] = []
     private(set) var audit: HealthArchiveAudit = .empty
     private(set) var syncCount: Int = 0
+    private(set) var holdCount: Int = 0
     private(set) var lastImpedanceDiagnostic: (weightKg: Double, impedanceOhm: Int)?
+    private(set) var guardSettings: WeighInGuardSettings
+    private(set) var heldWeighIns: [HeldWeighIn]
+    private(set) var baselineHistory: [BaselineWeightPoint]
+    var pendingOpenHeldSheet: Bool = false
     var profile: UserProfile
 
     let health = HealthRepository()
@@ -53,8 +60,17 @@ final class ScaleEngine: NSObject {
     private var activeSession: (any ScaleSession)?
     private var discoveredChars: [String: CBCharacteristic] = [:]
     private var sessionCommitted = false
+    private var inFlightApprovalIDs: Set<UUID> = []
     private var bgTask: UIBackgroundTaskIdentifier = .invalid
-    private var resetSyncedWorkItem: DispatchWorkItem?
+    private var resetTransientPhaseWorkItem: DispatchWorkItem?
+
+    var currentGuardBand: WeighInGuardBand? {
+        WeighInGuard.acceptedBand(
+            baselineHistory: baselineHistory,
+            referenceDate: Date(),
+            settings: guardSettings
+        )
+    }
 
     var isPaired: Bool {
         UserDefaults.standard.string(forKey: Keys.scaleUUID) != nil
@@ -101,6 +117,9 @@ final class ScaleEngine: NSObject {
     override init() {
         self.profile = health.loadCachedProfile()
         self.lastImpedanceDiagnostic = health.loadLastImpedance()
+        self.guardSettings = health.loadGuardSettings()
+        self.heldWeighIns = health.loadHeldWeighIns()
+        self.baselineHistory = health.loadBaselineHistory()
         super.init()
 
         let savedDriver = ScaleDriverRegistry.driver(id: UserDefaults.standard.string(forKey: Keys.driverID))
@@ -143,6 +162,11 @@ final class ScaleEngine: NSObject {
         let (entries, summary) = await health.fetchArchive(profile: profile)
         weighIns = entries
         audit = summary
+        if health.isAvailable {
+            let refreshed = WeighInGuard.baselinePoints(from: entries)
+            baselineHistory = refreshed
+            health.saveBaselineHistory(refreshed)
+        }
         if let fitted = summary.fittedBaseline {
             var updated = profile
             updated.learnedBaseline = fitted
@@ -184,6 +208,7 @@ final class ScaleEngine: NSObject {
         )
         let ok = await health.saveLockedSafe(pending, userEntered: true)
         if ok {
+            recordBaselinePoint(date: date, weightKg: weightKg)
             syncCount += 1
             await reloadFromHealth()
         }
@@ -193,6 +218,129 @@ final class ScaleEngine: NSObject {
     func updateProfile(_ updated: UserProfile) {
         profile = updated
         health.saveCachedProfile(updated)
+    }
+
+    // MARK: - Wrong-Person Guard & Held Weigh-Ins
+
+    func updateGuardSettings(_ updated: WeighInGuardSettings) {
+        let normalized = WeighInGuardSettings(
+            isEnabled: updated.isEnabled,
+            sensitivity: updated.sensitivity,
+            customThresholdKg: updated.customThresholdKg
+        )
+        guardSettings = normalized
+        health.saveGuardSettings(normalized)
+    }
+
+    @discardableResult
+    func approveHeldWeighIn(_ held: HeldWeighIn) async -> Bool {
+        guard let current = heldWeighIns.first(where: { $0.id == held.id }),
+              !inFlightApprovalIDs.contains(current.id) else {
+            return false
+        }
+        inFlightApprovalIDs.insert(current.id)
+        defer { inFlightApprovalIDs.remove(current.id) }
+
+        let metrics = BodyComposition.compute(
+            weightKg: current.weightKg,
+            impedanceOhm: current.impedanceOhm,
+            profile: profile
+        )
+        let pending = PendingWeighIn(
+            id: current.id,
+            externalUUID: "\(BulkheadVessel.tare.rawValue)-\(current.id.uuidString)",
+            date: current.date,
+            weightKg: current.weightKg,
+            impedanceOhm: current.impedanceOhm,
+            bodyFatPercent: metrics.bodyFatPercent,
+            bmi: metrics.bmi,
+            leanMassKg: metrics.leanBodyMassKg,
+            waistCm: nil,
+            capturedInBackground: current.capturedInBackground
+        )
+
+        let saved = await health.saveLockedSafe(pending)
+        guard saved else {
+            if UIApplication.shared.applicationState == .active {
+                phase = .syncFailed
+            }
+            return false
+        }
+
+        if let z = current.impedanceOhm, (200...1200).contains(z) {
+            health.saveLastImpedance(weightKg: current.weightKg, impedanceOhm: z)
+            lastImpedanceDiagnostic = (current.weightKg, z)
+        }
+
+        recordBaselinePoint(date: current.date, weightKg: current.weightKg)
+        heldWeighIns.removeAll { $0.id == current.id }
+        health.saveHeldWeighIns(heldWeighIns)
+        health.clearHeldNotifications(ids: [current.id])
+        syncCount += 1
+
+        if UIApplication.shared.applicationState == .active {
+            await reloadFromHealth()
+        }
+
+        if phase == .heldForReview && heldWeighIns.isEmpty {
+            phase = .synced
+            scheduleTransientPhaseReset(expectedPhase: .synced)
+        }
+        return true
+    }
+
+    @discardableResult
+    func approveHeldWeighIn(id: UUID) async -> Bool {
+        guard let held = heldWeighIns.first(where: { $0.id == id }) else { return false }
+        return await approveHeldWeighIn(held)
+    }
+
+    func discardHeldWeighIn(_ held: HeldWeighIn) {
+        discardHeldWeighIn(id: held.id)
+    }
+
+    func discardHeldWeighIn(id: UUID) {
+        let before = heldWeighIns.count
+        heldWeighIns.removeAll { $0.id == id }
+        if heldWeighIns.count != before {
+            health.saveHeldWeighIns(heldWeighIns)
+        }
+        health.clearHeldNotifications(ids: [id])
+        if phase == .heldForReview && heldWeighIns.isEmpty {
+            phase = isPaired ? .armed : .unpaired
+        }
+    }
+
+    func discardAllHeldWeighIns() {
+        let ids = heldWeighIns.map(\.id)
+        heldWeighIns = []
+        health.saveHeldWeighIns([])
+        health.clearHeldNotifications(ids: ids)
+        if phase == .heldForReview {
+            phase = isPaired ? .armed : .unpaired
+        }
+    }
+
+    private func recordBaselinePoint(date: Date, weightKg: Double) {
+        baselineHistory = WeighInGuard.appendingBaselinePoint(
+            BaselineWeightPoint(date: date, weightKg: weightKg),
+            to: baselineHistory
+        )
+        health.saveBaselineHistory(baselineHistory)
+    }
+
+    private func scheduleTransientPhaseReset(expectedPhase: Phase) {
+        resetTransientPhaseWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            if self.phase == expectedPhase {
+                self.phase = self.isPaired ? .armed : .unpaired
+                self.liveWeightKg = nil
+                self.liveImpedanceOhm = nil
+            }
+        }
+        resetTransientPhaseWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.5, execute: item)
     }
 
     func applyExternalCalibration() {
@@ -280,7 +428,7 @@ final class ScaleEngine: NSObject {
                 existing.delegate = self
                 central.connect(existing, options: nil)
             }
-            if phase != .measuring && phase != .synced { phase = .armed }
+            if phase != .measuring && phase != .synced && phase != .heldForReview { phase = .armed }
             return
         }
 
@@ -288,7 +436,7 @@ final class ScaleEngine: NSObject {
             armedPeripheral = peripheral
             peripheral.delegate = self
             central.connect(peripheral, options: nil)
-            if phase != .synced { phase = .armed }
+            if phase != .synced && phase != .heldForReview { phase = .armed }
         }
     }
 
@@ -322,16 +470,65 @@ final class ScaleEngine: NSObject {
     private func commitStableSample(_ sample: ScaleSample) {
         guard !sessionCommitted, sample.weightKg > 15 else { return }
 
-        // Local-only 25s dedup window avoids double-saving repeated lock frames AND avoids locked HKQuery reads.
+        // Local-only same-weight 25s dedup avoids double-saving repeated lock frames AND avoids locked HKQuery reads,
+        // while letting the primary user weigh in right after a held guest reading.
         let now = Date()
+        let nowEpoch = now.timeIntervalSince1970
         let lastEpoch = UserDefaults.standard.double(forKey: Keys.lastSaveEpoch)
-        if now.timeIntervalSince1970 - lastEpoch < 25.0 {
+        let lastWeight = UserDefaults.standard.double(forKey: Keys.lastSaveWeightKg)
+        if WeighInDeduplicator.shouldSuppress(
+            weightKg: sample.weightKg,
+            now: nowEpoch,
+            lastCommitEpoch: lastEpoch,
+            lastCommitWeightKg: lastWeight
+        ) {
             sessionCommitted = true
             return
         }
 
         sessionCommitted = true
-        UserDefaults.standard.set(now.timeIntervalSince1970, forKey: Keys.lastSaveEpoch)
+        UserDefaults.standard.set(nowEpoch, forKey: Keys.lastSaveEpoch)
+        UserDefaults.standard.set(sample.weightKg, forKey: Keys.lastSaveWeightKg)
+
+        let inBg = UIApplication.shared.applicationState != .active
+
+        // INVARIANT: Evaluate Wrong-Person Guard BEFORE mutating lastImpedanceDiagnostic,
+        // auto-calibration, baseline cache, or Apple Health so a guest can never corrupt owner state.
+        let verdict = WeighInGuard.evaluate(
+            weightKg: sample.weightKg,
+            sampleDate: now,
+            baselineHistory: baselineHistory,
+            settings: guardSettings
+        )
+        if case let .hold(baselineKg, deltaKg, thresholdKg) = verdict {
+            let held = HeldWeighIn(
+                id: UUID(),
+                date: now,
+                weightKg: sample.weightKg,
+                impedanceOhm: sample.impedanceOhm,
+                baselineKg: baselineKg,
+                deltaKg: deltaKg,
+                thresholdKg: thresholdKg,
+                capturedInBackground: inBg
+            )
+            heldWeighIns.insert(held, at: 0)
+            if heldWeighIns.count > WeighInGuard.maxHeldWeighInsCount {
+                heldWeighIns = Array(heldWeighIns.prefix(WeighInGuard.maxHeldWeighInsCount))
+            }
+            health.saveHeldWeighIns(heldWeighIns)
+            liveWeightKg = nil
+            liveImpedanceOhm = nil
+            holdCount += 1
+            phase = .heldForReview
+            scheduleTransientPhaseReset(expectedPhase: .heldForReview)
+
+            beginBgTaskIfNeeded()
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.health.notifyHeld(held)
+            }
+            return
+        }
 
         if let z = sample.impedanceOhm {
             health.saveLastImpedance(weightKg: sample.weightKg, impedanceOhm: z)
@@ -372,7 +569,6 @@ final class ScaleEngine: NSObject {
             impedanceOhm: sample.impedanceOhm,
             profile: profile
         )
-        let inBg = UIApplication.shared.applicationState != .active
         let id = UUID()
         let pending = PendingWeighIn(
             id: id,
@@ -395,6 +591,9 @@ final class ScaleEngine: NSObject {
         Task { @MainActor [weak self] in
             guard let self else { return }
             let saved = await self.health.saveLockedSafe(pending)
+            if saved {
+                self.recordBaselinePoint(date: now, weightKg: sample.weightKg)
+            }
             self.phase = saved ? .synced : .syncFailed
             self.health.notifySynced(pending, healthOK: saved)
 
@@ -402,17 +601,7 @@ final class ScaleEngine: NSObject {
                 await self.reloadFromHealth()
             }
 
-            self.resetSyncedWorkItem?.cancel()
-            let item = DispatchWorkItem { [weak self] in
-                guard let self else { return }
-                if self.phase == .synced {
-                    self.phase = self.isPaired ? .armed : .unpaired
-                    self.liveWeightKg = nil
-                    self.liveImpedanceOhm = nil
-                }
-            }
-            self.resetSyncedWorkItem = item
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4.5, execute: item)
+            self.scheduleTransientPhaseReset(expectedPhase: .synced)
         }
     }
 }
@@ -501,7 +690,7 @@ extension ScaleEngine: CBCentralManagerDelegate {
     nonisolated func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         MainActor.assumeIsolated {
             resetSession()
-            if phase != .synced && phase != .syncFailed {
+            if phase != .synced && phase != .syncFailed && phase != .heldForReview {
                 phase = isPaired ? .armed : .unpaired
             }
             if isPaired { armPendingConnection() }
@@ -564,10 +753,10 @@ extension ScaleEngine: CBPeripheralDelegate {
             }
 
             if let sample = output.sample {
-                if sample.weightKg > 2.0 {
+                if !sessionCommitted && sample.weightKg > 2.0 {
                     liveWeightKg = sample.weightKg
                     if let z = sample.impedanceOhm { liveImpedanceOhm = z }
-                    if !sessionCommitted { phase = .measuring }
+                    phase = .measuring
                 }
                 if sample.isStable {
                     commitStableSample(sample)

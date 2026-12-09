@@ -13,6 +13,7 @@ struct ContentView: View {
     @State private var showLogSheet = false
     @State private var showHistory = false
     @State private var showSettings = false
+    @State private var showHeldSheet = false
     @State private var selectedMetric: ChartMetric = .weight
     @State private var selectedRange: TrendRange = .month
     @State private var scrubbedBucket: TrendBucket?
@@ -70,7 +71,7 @@ struct ContentView: View {
         case .measuring, .connecting: return .cyan
         case .pairing: return .blue
         case .armed: return BulkheadPalette.gaugeEmerald
-        case .syncFailed, .bluetoothOff, .unauthorized: return BulkheadPalette.marineBrass
+        case .heldForReview, .syncFailed, .bluetoothOff, .unauthorized: return BulkheadPalette.marineBrass
         case .unpaired: return BulkheadPalette.hullSteel
         }
     }
@@ -80,6 +81,7 @@ struct ContentView: View {
         case .armed: return "bolt.horizontal.circle.fill"
         case .connecting, .measuring: return "dot.radiowaves.left.and.right"
         case .synced: return "checkmark.circle.fill"
+        case .heldForReview: return "exclamationmark.shield.fill"
         case .syncFailed: return "exclamationmark.triangle.fill"
         case .pairing: return "antenna.radiowaves.left.and.right"
         case .bluetoothOff: return "bolt.slash.fill"
@@ -94,6 +96,7 @@ struct ContentView: View {
         case .connecting: return "Linking"
         case .measuring: return "Live"
         case .synced: return "Synced"
+        case .heldForReview: return "Held"
         case .syncFailed: return "Health Err"
         case .pairing: return "Step On"
         case .bluetoothOff: return "BT Off"
@@ -111,6 +114,12 @@ struct ContentView: View {
                 topBar
                     .padding(.horizontal, 20)
                     .padding(.top, 8)
+
+                if let newestHeld = engine.heldWeighIns.first {
+                    heldReviewPill(newest: newestHeld, count: engine.heldWeighIns.count)
+                        .padding(.top, 10)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
 
                 Spacer(minLength: 10)
 
@@ -141,9 +150,11 @@ struct ContentView: View {
             }
         }
         .animation(.spring(duration: 0.45, bounce: 0.22), value: engine.phase)
+        .animation(.spring(duration: 0.35, bounce: 0.2), value: engine.heldWeighIns.count)
         .animation(.spring(duration: 0.3, bounce: 0.15), value: selectedRange)
         .animation(.spring(duration: 0.3, bounce: 0.15), value: selectedMetric)
         .sensoryFeedback(.success, trigger: engine.syncCount)
+        .sensoryFeedback(.warning, trigger: engine.holdCount)
         .sensoryFeedback(.impact(flexibility: .soft), trigger: engine.phase == .measuring)
         .sensoryFeedback(.selection, trigger: scrubbedBucket?.id)
         .sheet(isPresented: $showLogSheet) {
@@ -156,9 +167,26 @@ struct ContentView: View {
         .sheet(isPresented: $showSettings) {
             SettingsSheet()
         }
+        .sheet(isPresented: $showHeldSheet) {
+            HeldWeighInsSheet()
+        }
+        .onChange(of: engine.pendingOpenHeldSheet) { _, shouldOpen in
+            if shouldOpen {
+                engine.pendingOpenHeldSheet = false
+                if !engine.heldWeighIns.isEmpty {
+                    showHeldSheet = true
+                }
+            }
+        }
         .task {
             if !TareRuntime.isRunningUnitTests {
                 await engine.bootstrapOnActive()
+            }
+            if engine.pendingOpenHeldSheet {
+                engine.pendingOpenHeldSheet = false
+                if !engine.heldWeighIns.isEmpty {
+                    showHeldSheet = true
+                }
             }
         }
     }
@@ -367,6 +395,34 @@ struct ContentView: View {
                 .monospacedDigit()
                 .foregroundStyle(.primary)
         }
+    }
+
+    // MARK: - Held Weigh-In Review Pill
+
+    private func heldReviewPill(newest: HeldWeighIn, count: Int) -> some View {
+        Button {
+            showHeldSheet = true
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: "exclamationmark.shield.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(BulkheadPalette.marineBrass)
+
+                Text(String(format: "%d Held · %.1f kg", count, newest.weightKg))
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.tint(BulkheadPalette.marineBrass.opacity(0.18)).interactive(), in: .capsule)
+        .accessibilityLabel("Review \(count) held weigh-in\(count == 1 ? "" : "s")")
     }
 
     // MARK: - Pair Scale CTA

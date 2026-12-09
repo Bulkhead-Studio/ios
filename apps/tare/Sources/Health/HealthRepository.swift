@@ -6,7 +6,18 @@
 import BulkheadCore
 import Foundation
 import HealthKit
-import UserNotifications
+@preconcurrency import UserNotifications
+
+enum TareNotification {
+    static let heldWeighInCategoryID = "tare.heldWeighIn"
+    static let approveActionID = "tare.heldWeighIn.approve"
+    static let dismissActionID = "tare.heldWeighIn.dismiss"
+    static let heldWeighInIDKey = "heldWeighInID"
+
+    static func heldIdentifier(for id: UUID) -> String {
+        "\(BulkheadVessel.tare.rawValue)-held-\(id.uuidString)"
+    }
+}
 
 struct HealthWeighIn: Identifiable, Equatable, Sendable {
     let id: UUID
@@ -85,6 +96,9 @@ final class HealthRepository: @unchecked Sendable {
         static let lastImpedance = "tare.lastImpedanceOhm.v2"
         static let lastImpedanceWeight = "tare.lastImpedanceWeightKg.v2"
         static let cachedExternalFat = "tare.cachedExternalFat.v2"
+        static let guardSettings = "tare.guardSettings.v1"
+        static let heldWeighIns = "tare.heldWeighIns.v1"
+        static let baselineHistory = "tare.baselineHistory.v1"
     }
 
     var isAvailable: Bool { HKHealthStore.isHealthDataAvailable() }
@@ -174,6 +188,52 @@ final class HealthRepository: @unchecked Sendable {
             return nil
         }
         return ref
+    }
+
+    // MARK: - Locked-Screen Safe Guard Cache (Zero HKQuery)
+
+    func loadGuardSettings() -> WeighInGuardSettings {
+        guard let data = UserDefaults.standard.data(forKey: Keys.guardSettings),
+              let settings = try? JSONDecoder().decode(WeighInGuardSettings.self, from: data) else {
+            return .default
+        }
+        return settings
+    }
+
+    func saveGuardSettings(_ settings: WeighInGuardSettings) {
+        if let data = try? JSONEncoder().encode(settings) {
+            UserDefaults.standard.set(data, forKey: Keys.guardSettings)
+        }
+    }
+
+    func loadHeldWeighIns() -> [HeldWeighIn] {
+        guard let data = UserDefaults.standard.data(forKey: Keys.heldWeighIns),
+              let items = try? JSONDecoder().decode([HeldWeighIn].self, from: data) else {
+            return []
+        }
+        return Array(items.prefix(WeighInGuard.maxHeldWeighInsCount))
+    }
+
+    func saveHeldWeighIns(_ items: [HeldWeighIn]) {
+        let bounded = Array(items.prefix(WeighInGuard.maxHeldWeighInsCount))
+        if let data = try? JSONEncoder().encode(bounded) {
+            UserDefaults.standard.set(data, forKey: Keys.heldWeighIns)
+        }
+    }
+
+    func loadBaselineHistory() -> [BaselineWeightPoint] {
+        guard let data = UserDefaults.standard.data(forKey: Keys.baselineHistory),
+              let points = try? JSONDecoder().decode([BaselineWeightPoint].self, from: data) else {
+            return []
+        }
+        return Array(points.prefix(WeighInGuard.maxBaselineHistoryCount))
+    }
+
+    func saveBaselineHistory(_ points: [BaselineWeightPoint]) {
+        let bounded = Array(points.prefix(WeighInGuard.maxBaselineHistoryCount))
+        if let data = try? JSONEncoder().encode(bounded) {
+            UserDefaults.standard.set(data, forKey: Keys.baselineHistory)
+        }
     }
 
     func refreshProfileFromHealth(current: UserProfile) async -> UserProfile {
@@ -530,7 +590,28 @@ final class HealthRepository: @unchecked Sendable {
 
     // MARK: - Notifications
 
+    func registerNotificationCategories() {
+        let approve = UNNotificationAction(
+            identifier: TareNotification.approveActionID,
+            title: "Sync to Health",
+            options: []
+        )
+        let dismiss = UNNotificationAction(
+            identifier: TareNotification.dismissActionID,
+            title: "Dismiss",
+            options: [.destructive]
+        )
+        let category = UNNotificationCategory(
+            identifier: TareNotification.heldWeighInCategoryID,
+            actions: [approve, dismiss],
+            intentIdentifiers: [],
+            options: []
+        )
+        UNUserNotificationCenter.current().setNotificationCategories([category])
+    }
+
     func requestNotifications() async {
+        registerNotificationCategories()
         _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
     }
 
@@ -550,6 +631,34 @@ final class HealthRepository: @unchecked Sendable {
             trigger: nil
         )
         UNUserNotificationCenter.current().add(req)
+    }
+
+    func notifyHeld(_ held: HeldWeighIn) async {
+        let content = UNMutableNotificationContent()
+        content.title = String(format: "Held · %.2f kg", held.weightKg)
+        content.body = String(
+            format: "%+.1f kg vs %.1f kg baseline · Not synced to Apple Health",
+            held.deltaKg,
+            held.baselineKg
+        )
+        content.sound = .default
+        content.categoryIdentifier = TareNotification.heldWeighInCategoryID
+        content.userInfo = [TareNotification.heldWeighInIDKey: held.id.uuidString]
+
+        let req = UNNotificationRequest(
+            identifier: TareNotification.heldIdentifier(for: held.id),
+            content: content,
+            trigger: nil
+        )
+        try? await UNUserNotificationCenter.current().add(req)
+    }
+
+    func clearHeldNotifications(ids: [UUID]) {
+        guard !ids.isEmpty else { return }
+        let identifiers = ids.map { TareNotification.heldIdentifier(for: $0) }
+        let center = UNUserNotificationCenter.current()
+        center.removeDeliveredNotifications(withIdentifiers: identifiers)
+        center.removePendingNotificationRequests(withIdentifiers: identifiers)
     }
 
     // MARK: - Helpers
