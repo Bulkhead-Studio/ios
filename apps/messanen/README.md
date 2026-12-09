@@ -1,3 +1,5 @@
+<p align="center"><img src="../../assets/messanen-banner.svg" width="820" alt="Messanen — Native iOS SMS/RCS spam gate with offline Gemini distillation" /></p>
+
 # Messanen (מסנן)
 
 Minimalist, native iOS 26/27 Liquid Glass SMS/RCS spam gate in **Bulkhead Studio** (`bulkhead-studio/ios`) with **zero data collection**, **zero battery hit**, and **offline Gemini prompt distillation**.

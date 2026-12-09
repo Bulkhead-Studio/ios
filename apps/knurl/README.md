@@ -1,3 +1,5 @@
+<p align="center"><img src="../../assets/knurl-banner.svg" width="820" alt="Knurl — HealthKit delta sync, Watch WorkoutKit and private webhooks" /></p>
+
 # Knurl (`apps/knurl`)
 
 Native iOS 26/27 Liquid Glass fitness & Apple Health agent bridge — zero built-in LLM lock-in, zero developer servers.

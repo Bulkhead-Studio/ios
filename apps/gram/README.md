@@ -1,3 +1,5 @@
+<p align="center"><img src="../../assets/gram-banner.svg" width="820" alt="Gram — Frictionless macro-point nutrition to Apple Health, zero network" /></p>
+
 # Gram (`apps/gram`)
 
 Frictionless native iOS 26/27 macro-point nutrition tracker (`(P × 200) + (C × 200) + (F × 120) + (A × 200) + (X × 200)` kcal) built with `BulkheadCore`, `BulkheadUI`, Liquid Glass, SwiftData, and WidgetKit.
