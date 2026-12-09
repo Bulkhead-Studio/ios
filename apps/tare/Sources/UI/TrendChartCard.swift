@@ -1,10 +1,10 @@
-// TrendChartCard.swift — Multi-metric downsampled monotone Apple Health chart on a Liquid Glass surface.
-// INVARIANT: Charts every Apple Health Body Measurement collected by Tare (Weight, Body Fat, Lean Mass, BMI, Waist).
-// WHY: Bucketing dense HealthKit archives by day/week/month eliminates sub-pixel EKG spikes across multi-year spans.
+// TrendChartCard.swift — Multi-metric downsampled monotone Apple Health chart + 7-day rolling overlay on a Liquid Glass surface.
+// INVARIANT: Charts every Apple Health Body Measurement collected by Tare (Weight, Body Fat, Lean Mass, BMI, Waist); keeps downsample(_:metric:for:) backward-compatible.
+// WHY: Bucketing dense HealthKit archives eliminates sub-pixel EKG spikes while the dotted 7-day curve and Trends CTA bridge directly to MetricTrendsSheet.
 
 import BulkheadUI
-import SwiftUI
 import Charts
+import SwiftUI
 
 enum TrendRange: String, CaseIterable, Identifiable, Sendable {
     case month = "30D"
@@ -13,54 +13,7 @@ enum TrendRange: String, CaseIterable, Identifiable, Sendable {
     var id: String { rawValue }
 }
 
-enum ChartMetric: String, CaseIterable, Identifiable, Sendable {
-    case weight
-    case bodyFat
-    case leanMass
-    case bmi
-    case waist
-
-    var id: String { rawValue }
-
-    var shortLabel: String {
-        switch self {
-        case .weight: return "Weight"
-        case .bodyFat: return "Fat"
-        case .leanMass: return "Lean"
-        case .bmi: return "BMI"
-        case .waist: return "Waist"
-        }
-    }
-
-    var unit: String {
-        switch self {
-        case .weight, .leanMass: return "kg"
-        case .bodyFat: return "%"
-        case .bmi: return ""
-        case .waist: return "cm"
-        }
-    }
-
-    var icon: String {
-        switch self {
-        case .weight: return "scalemass"
-        case .bodyFat: return "percent"
-        case .leanMass: return "figure.strengthtraining.traditional"
-        case .bmi: return "figure.stand"
-        case .waist: return "ruler"
-        }
-    }
-
-    func value(from entry: HealthWeighIn) -> Double? {
-        switch self {
-        case .weight: return entry.weightKg
-        case .bodyFat: return entry.bodyFatPercent
-        case .leanMass: return entry.leanMassKg
-        case .bmi: return entry.bmi
-        case .waist: return entry.waistCm
-        }
-    }
-
+extension ChartMetric {
     func value(from bucket: TrendBucket) -> Double? {
         switch self {
         case .weight: return bucket.weightKg
@@ -85,6 +38,25 @@ enum ChartMetric: String, CaseIterable, Identifiable, Sendable {
             return colorScheme == .light ? Color(red: 0.36, green: 0.32, blue: 0.80) : .indigo
         }
     }
+
+    func trendLineColor(for colorScheme: ColorScheme) -> Color {
+        switch self {
+        case .weight:
+            return colorScheme == .dark
+                ? Color(red: 0.48, green: 0.65, blue: 0.99)
+                : Color(red: 0.24, green: 0.46, blue: 0.88)
+        case .bodyFat:
+            return BulkheadPalette.marineBrass
+        case .leanMass:
+            return BulkheadPalette.gaugeEmerald
+        case .bmi:
+            return colorScheme == .light ? Color(red: 0.12, green: 0.46, blue: 0.78) : .cyan
+        case .waist:
+            return colorScheme == .light
+                ? Color(red: 0.36, green: 0.32, blue: 0.80)
+                : Color(red: 0.56, green: 0.52, blue: 0.98)
+        }
+    }
 }
 
 struct TrendBucket: Identifiable, Equatable, Sendable {
@@ -107,12 +79,44 @@ struct TrendChartCard: View {
     @Binding var selectedRange: TrendRange
     @Binding var scrubbedBucket: TrendBucket?
     let onOpenHistory: () -> Void
+    let onOpenTrends: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var rawSelectionDate: Date?
 
+    init(
+        weighIns: [HealthWeighIn],
+        audit: HealthArchiveAudit,
+        accentColor: Color,
+        selectedMetric: Binding<ChartMetric>,
+        selectedRange: Binding<TrendRange>,
+        scrubbedBucket: Binding<TrendBucket?>,
+        onOpenHistory: @escaping () -> Void,
+        onOpenTrends: @escaping () -> Void = {}
+    ) {
+        self.weighIns = weighIns
+        self.audit = audit
+        self.accentColor = accentColor
+        self._selectedMetric = selectedMetric
+        self._selectedRange = selectedRange
+        self._scrubbedBucket = scrubbedBucket
+        self.onOpenHistory = onOpenHistory
+        self.onOpenTrends = onOpenTrends
+    }
+
     private var strokeColor: Color {
         selectedMetric.strokeColor(for: colorScheme, fallbackAccent: accentColor)
+    }
+
+    private var rollingLineColor: Color {
+        switch selectedMetric {
+        case .weight, .bodyFat, .leanMass:
+            return colorScheme == .dark
+                ? Color(red: 0.48, green: 0.65, blue: 0.99).opacity(0.85)
+                : Color(red: 0.24, green: 0.46, blue: 0.88).opacity(0.80)
+        case .bmi, .waist:
+            return Color.primary.opacity(colorScheme == .dark ? 0.62 : 0.48)
+        }
     }
 
     private var availableMetrics: [ChartMetric] {
@@ -132,8 +136,27 @@ struct TrendChartCard: View {
         }
     }
 
+    private var trendAnalysis: MetricTrendAnalysis {
+        MetricTrendEngine.analyze(weighIns, metric: selectedMetric)
+    }
+
+    private var rollingOverlayPoints: [MetricTrendPoint] {
+        guard plottedPairs.count >= 2 else { return [] }
+        if selectedRange == .all {
+            return trendAnalysis.window(for: .all).points
+        }
+        guard let firstDate = plottedPairs.first?.bucket.date,
+              let lastDate = plottedPairs.last?.bucket.date else {
+            return []
+        }
+        let cal = Calendar.current
+        let minDay = cal.startOfDay(for: firstDate)
+        let maxDay = cal.startOfDay(for: lastDate)
+        return trendAnalysis.dailyPoints.filter { $0.date >= minDay && $0.date <= maxDay }
+    }
+
     private var yDomain: ClosedRange<Double> {
-        let vals = plottedPairs.map(\.value)
+        let vals = plottedPairs.map(\.value) + rollingOverlayPoints.map(\.rollingAverage)
         guard let lo = vals.min(), let hi = vals.max() else { return 0...100 }
         let span = max(hi - lo, 1.0)
         let pad = max(span * 0.15, 0.4)
@@ -147,6 +170,7 @@ struct TrendChartCard: View {
     var body: some View {
         VStack(spacing: 10) {
             headerRow
+            trendsHeaderStrip
 
             if availableMetrics.count > 1 {
                 metricStrip
@@ -221,6 +245,78 @@ struct TrendChartCard: View {
         }
     }
 
+    // MARK: - Compact Trend Delta Pill & Trends CTA
+
+    private var trendsHeaderStrip: some View {
+        HStack(spacing: 8) {
+            Button(action: onOpenTrends) {
+                if let badge = trendAnalysis.primaryBadgePeriod,
+                   let delta = badge.delta,
+                   let direction = badge.direction {
+                    HStack(spacing: 5) {
+                        Text("\(badge.periodDays)D")
+                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(.tertiary)
+
+                        Image(systemName: directionArrowGlyph(for: direction))
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.secondary)
+
+                        Text(selectedMetric.formattedSignedDelta(delta))
+                            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.primary)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.055), in: Capsule())
+                } else {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(rollingLineColor)
+                            .frame(width: 5, height: 5)
+                        Text("7D rolling trend")
+                            .font(.system(size: 11, weight: .medium, design: .rounded))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.045), in: Capsule())
+                }
+            }
+            .buttonStyle(.plain)
+
+            Spacer(minLength: 8)
+
+            Button(action: onOpenTrends) {
+                HStack(spacing: 4) {
+                    Text("Trends")
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9.5, weight: .bold))
+                }
+                .foregroundStyle(strokeColor)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(
+                    strokeColor.opacity(colorScheme == .dark ? 0.16 : 0.11),
+                    in: Capsule()
+                )
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Open \(selectedMetric.fullTitle) Trends")
+        }
+    }
+
+    private func directionArrowGlyph(for direction: TrendDirection) -> String {
+        switch direction {
+        case .decreasing: return "arrow.down"
+        case .increasing: return "arrow.up"
+        case .steady: return "arrow.right"
+        }
+    }
+
     // MARK: - Compact Metric Switcher Pills
 
     private var metricStrip: some View {
@@ -252,53 +348,69 @@ struct TrendChartCard: View {
         }
     }
 
-    // MARK: - Monotone Chart
+    // MARK: - Monotone Chart + Dotted 7-Day Trend Overlay
 
     private var chartBody: some View {
-        Chart(plottedPairs, id: \.bucket.id) { item in
-            AreaMark(
-                x: .value("Date", item.bucket.date),
-                yStart: .value("Floor", yDomain.lowerBound),
-                yEnd: .value(selectedMetric.shortLabel, item.value)
-            )
-            .interpolationMethod(.monotone)
-            .foregroundStyle(
-                LinearGradient(
-                    colors: [
-                        strokeColor.opacity(colorScheme == .dark ? 0.28 : 0.18),
-                        strokeColor.opacity(0.0)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
+        Chart {
+            ForEach(plottedPairs, id: \.bucket.id) { item in
+                AreaMark(
+                    x: .value("Date", item.bucket.date),
+                    yStart: .value("Floor", yDomain.lowerBound),
+                    yEnd: .value(selectedMetric.shortLabel, item.value)
                 )
-            )
-
-            LineMark(
-                x: .value("Date", item.bucket.date),
-                y: .value(selectedMetric.shortLabel, item.value)
-            )
-            .interpolationMethod(.monotone)
-            .lineStyle(StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
-            .foregroundStyle(strokeColor)
-
-            if let sel = scrubbedBucket, sel.id == item.bucket.id {
-                RuleMark(x: .value("Selected", sel.date))
-                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                    .foregroundStyle(strokeColor.opacity(0.45))
-
-                PointMark(
-                    x: .value("Date", sel.date),
-                    y: .value(selectedMetric.shortLabel, item.value)
+                .interpolationMethod(.monotone)
+                .foregroundStyle(
+                    LinearGradient(
+                        colors: [
+                            strokeColor.opacity(colorScheme == .dark ? 0.24 : 0.16),
+                            strokeColor.opacity(0.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
                 )
-                .symbolSize(90)
-                .foregroundStyle(strokeColor.opacity(0.25))
 
-                PointMark(
-                    x: .value("Date", sel.date),
-                    y: .value(selectedMetric.shortLabel, item.value)
+                LineMark(
+                    x: .value("Date", item.bucket.date),
+                    y: .value(selectedMetric.shortLabel, item.value),
+                    series: .value("Series", "Measured")
                 )
-                .symbolSize(34)
+                .interpolationMethod(.monotone)
+                .lineStyle(StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
                 .foregroundStyle(strokeColor)
+
+                if let sel = scrubbedBucket, sel.id == item.bucket.id {
+                    RuleMark(x: .value("Selected", sel.date))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                        .foregroundStyle(strokeColor.opacity(0.45))
+
+                    PointMark(
+                        x: .value("Date", sel.date),
+                        y: .value(selectedMetric.shortLabel, item.value)
+                    )
+                    .symbolSize(90)
+                    .foregroundStyle(strokeColor.opacity(0.25))
+
+                    PointMark(
+                        x: .value("Date", sel.date),
+                        y: .value(selectedMetric.shortLabel, item.value)
+                    )
+                    .symbolSize(34)
+                    .foregroundStyle(strokeColor)
+                }
+            }
+
+            if rollingOverlayPoints.count >= 2 {
+                ForEach(rollingOverlayPoints) { pt in
+                    LineMark(
+                        x: .value("Date", pt.date),
+                        y: .value("Trend", pt.rollingAverage),
+                        series: .value("Series", "Trend")
+                    )
+                    .interpolationMethod(.monotone)
+                    .lineStyle(StrokeStyle(lineWidth: 1.7, lineCap: .round, dash: [2.5, 4.5]))
+                    .foregroundStyle(rollingLineColor)
+                }
             }
         }
         .chartYScale(domain: yDomain)

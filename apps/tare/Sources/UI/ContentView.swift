@@ -13,6 +13,7 @@ struct ContentView: View {
     @State private var showLogSheet = false
     @State private var showHistory = false
     @State private var showSettings = false
+    @State private var trendsMetric: ChartMetric?
     @State private var selectedMetric: ChartMetric = .weight
     @State private var selectedRange: TrendRange = .month
     @State private var scrubbedBucket: TrendBucket?
@@ -134,7 +135,8 @@ struct ContentView: View {
                     selectedMetric: $selectedMetric,
                     selectedRange: $selectedRange,
                     scrubbedBucket: $scrubbedBucket,
-                    onOpenHistory: { showHistory = true }
+                    onOpenHistory: { showHistory = true },
+                    onOpenTrends: { trendsMetric = selectedMetric }
                 )
                 .padding(.horizontal, 20)
                 .padding(.bottom, BulkheadMetrics.compactPadding)
@@ -155,6 +157,9 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showSettings) {
             SettingsSheet()
+        }
+        .sheet(item: $trendsMetric) { metric in
+            MetricTrendsSheet(initialMetric: metric)
         }
         .task {
             if !TareRuntime.isRunningUnitTests {
@@ -320,7 +325,8 @@ struct ContentView: View {
                     icon: "percent",
                     label: "Body Fat",
                     value: String(format: "%.1f%%", fat),
-                    tint: BulkheadPalette.marineBrass
+                    tint: BulkheadPalette.marineBrass,
+                    metric: .bodyFat
                 )
             }
 
@@ -329,14 +335,16 @@ struct ContentView: View {
                     icon: "figure.strengthtraining.traditional",
                     label: "Lean Mass",
                     value: String(format: "%.1f kg", lean),
-                    tint: BulkheadPalette.gaugeEmerald
+                    tint: BulkheadPalette.gaugeEmerald,
+                    metric: .leanMass
                 )
             } else if let bmi = displayedBMI {
                 metricColumn(
                     icon: "figure.stand",
                     label: "BMI",
                     value: String(format: "%.1f", bmi),
-                    tint: .cyan
+                    tint: .cyan,
+                    metric: .bmi
                 )
             }
 
@@ -345,28 +353,36 @@ struct ContentView: View {
                     icon: "ruler",
                     label: "Waist",
                     value: String(format: "%.1f cm", waist),
-                    tint: .indigo
+                    tint: .indigo,
+                    metric: .waist
                 )
             }
         }
         .frame(minHeight: 42)
     }
 
-    private func metricColumn(icon: String, label: String, value: String, tint: Color) -> some View {
-        VStack(spacing: 3) {
-            HStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(tint)
-                Text(label)
-                    .font(.system(size: 11, weight: .medium, design: .rounded))
-                    .foregroundStyle(.secondary)
+    private func metricColumn(icon: String, label: String, value: String, tint: Color, metric: ChartMetric) -> some View {
+        Button {
+            trendsMetric = metric
+        } label: {
+            VStack(spacing: 3) {
+                HStack(spacing: 4) {
+                    Image(systemName: icon)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(tint)
+                    Text(label)
+                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                        .foregroundStyle(.secondary)
+                }
+                Text(value)
+                    .font(.system(size: 19, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
             }
-            Text(value)
-                .font(.system(size: 19, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(.primary)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(label) \(value), open trends")
     }
 
     // MARK: - Pair Scale CTA

@@ -23,9 +23,9 @@ struct LogMeasurementSheet: View {
     @State private var date = Date()
     @State private var isSaving = false
 
-    init(attachTo weighIn: HealthWeighIn? = nil) {
+    init(attachTo weighIn: HealthWeighIn? = nil, defaultMode: EntryMode = .attach) {
         self.preselectedWeighIn = weighIn
-        _mode = State(initialValue: weighIn != nil ? .attach : .attach)
+        _mode = State(initialValue: weighIn != nil ? .attach : defaultMode)
     }
 
     private var targetWeighIn: HealthWeighIn? {
