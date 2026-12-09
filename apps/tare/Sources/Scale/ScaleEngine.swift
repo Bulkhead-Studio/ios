@@ -536,8 +536,15 @@ final class ScaleEngine: NSObject {
             scheduleTransientPhaseReset(expectedPhase: .heldForReview)
 
             beginBgTaskIfNeeded()
+            activeBgCommitCount += 1
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                defer {
+                    self.activeBgCommitCount = max(0, self.activeBgCommitCount - 1)
+                    if self.activeBgCommitCount == 0 && self.armedPeripheral?.state != .connected {
+                        self.endBgTask()
+                    }
+                }
                 await self.health.notifyHeld(held)
             }
             return
@@ -697,7 +704,9 @@ extension ScaleEngine: CBCentralManagerDelegate {
 
     nonisolated func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
         MainActor.assumeIsolated {
-            endBgTask()
+            if activeBgCommitCount == 0 {
+                endBgTask()
+            }
             if isPaired {
                 phase = .armed
                 armPendingConnection()

@@ -212,7 +212,7 @@ public struct BulkheadVernierDial: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
-        .accessibilityValue(unit.isEmpty ? formattedPrimary : "\(formattedPrimary) \(unit)")
+        .accessibilityValue((customDisplayText != nil || unit.isEmpty) ? formattedPrimary : "\(formattedPrimary) \(unit)")
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment:
@@ -392,7 +392,9 @@ public struct BulkheadVernierDial: View {
                         DispatchQueue.main.async {
                             proxy.scrollTo(target, anchor: .center)
                             scrolledStep = target
-                            isSyncingProgrammatically = false
+                            DispatchQueue.main.async {
+                                isSyncingProgrammatically = false
+                            }
                         }
                     }
                     .mask {

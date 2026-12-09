@@ -23,21 +23,13 @@ struct MetricTrendsSheet: View {
     @State private var showLogSheet = false
     @State private var snapshot = MetricTrendsSnapshot.empty
 
-    private struct MetricTrendsSnapshot: Equatable {
+    private struct MetricTrendsSnapshot {
         let analysis: MetricTrendAnalysis
         let window: MetricTrendWindow
         let yDomain: ClosedRange<Double>
         let metricEntries: [(entry: HealthWeighIn, value: Double)]
         let monthBuckets: [(key: String, label: String)]
         let filteredLogs: [(entry: HealthWeighIn, value: Double)]
-
-        static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.analysis == rhs.analysis
-                && lhs.window == rhs.window
-                && lhs.yDomain == rhs.yDomain
-                && lhs.metricEntries.count == rhs.metricEntries.count
-                && lhs.filteredLogs.count == rhs.filteredLogs.count
-        }
 
         static let empty = MetricTrendsSnapshot(
             analysis: MetricTrendEngine.analyze([], metric: .weight),
