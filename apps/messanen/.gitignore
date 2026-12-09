@@ -1,0 +1,24 @@
+# Xcode & SwiftPM
+.build/
+.swiftpm/
+*.xcodeproj/
+*.xcworkspace/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+
+# Signing & Secrets (NEVER commit)
+Config/LocalSigning.xcconfig
+*.mobileprovision
+*.p12
+*.p8
+*.cer
+.env
+.env.*
+secrets.env
+
+# Local personal SMS corpora & scratch (NEVER commit personal messages)
+data/
+*.local.json
+*.local.jsonl
+.DS_Store

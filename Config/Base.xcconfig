@@ -1,0 +1,10 @@
+// Shared Bulkhead Studio build defaults (zero signing PII committed).
+// Copy Config/LocalSigning.xcconfig.example -> Config/LocalSigning.xcconfig (gitignored).
+#include? "LocalSigning.xcconfig"
+
+SWIFT_VERSION = 6.0
+IPHONEOS_DEPLOYMENT_TARGET = 26.0
+SWIFT_STRICT_CONCURRENCY = complete
+ENABLE_USER_SCRIPT_SANDBOXING = YES
+CODE_SIGN_STYLE = Automatic
+BULKHEAD_BUNDLE_ID_PREFIX = studio.bulkhead.dev

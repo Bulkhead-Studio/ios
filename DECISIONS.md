@@ -1,0 +1,11 @@
+# Architectural Decisions & Rejected Graveyard (`DECISIONS.md`)
+
+Append-only ledger of *why* and *what was rejected* across **Bulkhead Studio** (`bulkhead-studio/ios`).
+
+## Studio Architecture & Monorepo Topology
+
+- **2026-12-09 — Bulkhead Studio (`bulkhead-studio/ios`) monorepo over multi-repo mother+child split:** Consolidated standalone Apple apps (`Tare`, `Knurl`, `Gram`, `Messanen`), shared local SPM kits (`BulkheadCore`, `BulkheadUI`, `BulkheadHealth`), `tools/telegraph-mcp`, and `infra/drydock` into one monorepo. Eliminates cross-repo SPM tag/version-pinning drag while App Store Review stays completely independent per `.ipa`. Rejected: separate mother `kit` repo (causes version drift and release churn across rapid app builds).
+- **2026-12-09 — Keep multi-language appliances out of `ios`:** Full-stack appliances whose iOS app is tightly coupled to a non-Apple daemon or carries an incompatible license (e.g. GPL-3.0) stay in their own org repo; `ios` stays single-owner MIT for clean App Store distribution.
+- **2026-12-09 — Apple Health as kernel + zero-LLM agentic MCP (`Telegraph`):** Zero built-in LLM wrappers or paid cloud backends. Each app writes native HealthKit records (`Tare` → Body Measurements, `Gram` → `Dietary*`, `Knurl` → `.traditionalStrengthTraining` + `workoutEffortScore` + `HKMetadataKeySyncIdentifier`), while `Knurl` + `Telegraph` bridge HealthKit deltas & `WorkoutKit` schedules via private iCloud Ubiquity Container, Private CloudKit silent push, and Keychain-authenticated user webhooks.
+- **2026-12-09 — Native Apple Workout app owns cardio via `WorkoutKit`; `Knurl` owns strength (Phase 2):** Verified in `iPhoneOS27.2.sdk` that `WorkoutScheduler` supports `CustomWorkout` intervals/alerts/step names (`WorkoutStep.displayName`) natively on Watch, whereas `WorkoutKit` cannot model sets/reps/load/RPE. Rejected: rebuilding a custom Watch GPS running app (worse battery/sensors than Apple Workout).
+- **2026-12-09 — Phased `Knurl` delivery (Phase 1 Bridge + Watch Push → Phase 2 Strength + Watch Companion):** Ship Phase 1 (HealthKit anchored delta sync with `HKWorkout.workoutActivities` laps, iCloud container, Keychain webhooks, `WorkoutKit` scheduling, `telegraph-mcp`) first before replacing third-party strength loggers in Phase 2.

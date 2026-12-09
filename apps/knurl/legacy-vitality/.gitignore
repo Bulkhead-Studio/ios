@@ -1,0 +1,18 @@
+.DS_Store
+
+.build/
+.swiftpm/
+DerivedData/
+
+xcuserdata/
+*.xcuserstate
+
+# Health data — never commit
+*.zip
+*.db
+export*.xml
+*.sqlite
+
+# Build artifacts
+*.dSYM
+*.app/

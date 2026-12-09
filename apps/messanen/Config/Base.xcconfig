@@ -1,0 +1,9 @@
+// Shared Xcode build configuration.
+// Copy Config/LocalSigning.xcconfig.example -> Config/LocalSigning.xcconfig (gitignored)
+// to inject your Apple Developer Team ID and personal bundle ID prefix.
+
+MESSANEN_BUNDLE_ID_PREFIX = com.example.messanen
+MESSANEN_APP_GROUP = group.$(MESSANEN_BUNDLE_ID_PREFIX)
+MESSANEN_DEV_GEMINI_API_KEY =
+
+#include? "LocalSigning.xcconfig"

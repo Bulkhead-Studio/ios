@@ -1,0 +1,90 @@
+name: Points
+
+options:
+  bundleIdPrefix: com.points
+  deploymentTarget:
+    iOS: "26.0"
+  xcodeVersion: "16.3"
+
+settings:
+  base:
+    SWIFT_VERSION: "6.2"
+    SWIFT_STRICT_CONCURRENCY: complete
+    IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+    DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
+
+targets:
+
+  # ─── Main App ────────────────────────────────────────────────────────────────
+
+  Points:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Points
+    info:
+      path: Points/Info.plist
+      properties:
+        CFBundleDisplayName: Points
+        CFBundleVersion: "1"
+        CFBundleShortVersionString: "1.0"
+        UILaunchStoryboardName: ""
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        NSHealthShareUsageDescription: Points reads your body weight to display trends in the Weight tab.
+        NSHealthUpdateUsageDescription: Points writes your daily macro totals to Apple Health.
+    entitlements:
+      path: Points/Points.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.points.app
+        DEVELOPMENT_TEAM: ""
+        CODE_SIGN_STYLE: Automatic
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_FILE: Points/Info.plist
+    dependencies:
+      - target: PointsWidget
+        embed: true
+
+  # ─── Widget Extension ────────────────────────────────────────────────────────
+
+  PointsWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: PointsWidget
+    info:
+      path: PointsWidget/Info.plist
+      properties:
+        CFBundleDisplayName: PointsWidget
+        CFBundleVersion: "1"
+        CFBundleShortVersionString: "1.0"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: PointsWidget/PointsWidget.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.points.app.widget
+        DEVELOPMENT_TEAM: ""
+        CODE_SIGN_STYLE: Automatic
+        INFOPLIST_FILE: PointsWidget/Info.plist
+        SKIP_INSTALL: YES
+
+  # ─── Unit Tests ──────────────────────────────────────────────────────────────
+
+  PointsTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: PointsTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.points.app.tests
+        DEVELOPMENT_TEAM: ""
+        CODE_SIGN_STYLE: Automatic
+    dependencies:
+      - target: Points

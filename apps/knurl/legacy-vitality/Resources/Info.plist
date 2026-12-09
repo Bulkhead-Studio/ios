@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>studio.bulkhead.knurl</string>
+    <key>CFBundleName</key>
+    <string>Vitality</string>
+    <key>CFBundleVersion</key>
+    <string>1.0.0</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0.0</string>
+    <key>NSHealthShareUsageDescription</key>
+    <string>Vitality reads health data to provide training insights and progression tracking for your AI fitness agent.</string>
+    <key>NSHealthUpdateUsageDescription</key>
+    <string>Vitality writes body measurements and workout plans on behalf of your AI fitness agent.</string>
+</dict>
+</plist>
