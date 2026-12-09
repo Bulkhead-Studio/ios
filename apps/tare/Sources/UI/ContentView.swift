@@ -14,9 +14,19 @@ struct ContentView: View {
     @State private var showHistory = false
     @State private var showSettings = false
     @State private var showHeldSheet = false
+    @State private var trendsMetric: ChartMetric?
     @State private var selectedMetric: ChartMetric = .weight
     @State private var selectedRange: TrendRange = .month
     @State private var scrubbedBucket: TrendBucket?
+
+    private var weightTrendAnalysis: MetricTrendAnalysis {
+        MetricTrendEngine.analyze(engine.weighIns, metric: .weight)
+    }
+
+    private var latestWeightTrendKg: Double? {
+        guard weightTrendAnalysis.dailyPoints.count >= 2 else { return nil }
+        return weightTrendAnalysis.latestPoint?.rollingAverage
+    }
 
     private var displayedWeight: Double? {
         if let s = scrubbedBucket { return s.weightKg }
@@ -143,7 +153,8 @@ struct ContentView: View {
                     selectedMetric: $selectedMetric,
                     selectedRange: $selectedRange,
                     scrubbedBucket: $scrubbedBucket,
-                    onOpenHistory: { showHistory = true }
+                    onOpenHistory: { showHistory = true },
+                    onOpenTrends: { trendsMetric = selectedMetric }
                 )
                 .padding(.horizontal, 20)
                 .padding(.bottom, BulkheadMetrics.compactPadding)
@@ -169,6 +180,9 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showHeldSheet) {
             HeldWeighInsSheet()
+        }
+        .sheet(item: $trendsMetric) { metric in
+            MetricTrendsSheet(initialMetric: metric)
         }
         .onChange(of: engine.pendingOpenHeldSheet) { _, shouldOpen in
             if shouldOpen {
@@ -326,6 +340,21 @@ struct ContentView: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
+
+                        if scrubbedBucket == nil, let trendKg = latestWeightTrendKg {
+                            let trendColor = ChartMetric.weight.trendLineColor(for: colorScheme)
+                            HStack(spacing: 5) {
+                                DashedTrendGlyph(color: trendColor)
+                                Text("Trend \(ChartMetric.weight.formattedValue(trendKg))")
+                                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(trendColor)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(trendColor.opacity(colorScheme == .dark ? 0.14 : 0.10), in: Capsule())
+                            .padding(.top, 4)
+                        }
                     }
                 } else {
                     Image(systemName: "scalemass.fill")
@@ -337,6 +366,14 @@ struct ContentView: View {
         }
         .frame(width: 254, height: 254)
         .glassEffect(.regular.tint(accentColor.opacity(0.08)).interactive(), in: .circle)
+        .contentShape(Circle())
+        .onTapGesture {
+            if engine.phase != .pairing && engine.phase != .measuring && !engine.weighIns.isEmpty {
+                trendsMetric = .weight
+            }
+        }
+        .accessibilityAddTraits(engine.weighIns.isEmpty ? [] : .isButton)
+        .accessibilityHint(engine.weighIns.isEmpty ? "" : "Opens weight trends")
     }
 
     // MARK: - Unambiguous Secondary Metrics
@@ -348,7 +385,8 @@ struct ContentView: View {
                     icon: "percent",
                     label: "Body Fat",
                     value: String(format: "%.1f%%", fat),
-                    tint: BulkheadPalette.marineBrass
+                    tint: BulkheadPalette.marineBrass,
+                    metric: .bodyFat
                 )
             }
 
@@ -357,14 +395,16 @@ struct ContentView: View {
                     icon: "figure.strengthtraining.traditional",
                     label: "Lean Mass",
                     value: String(format: "%.1f kg", lean),
-                    tint: BulkheadPalette.gaugeEmerald
+                    tint: BulkheadPalette.gaugeEmerald,
+                    metric: .leanMass
                 )
             } else if let bmi = displayedBMI {
                 metricColumn(
                     icon: "figure.stand",
                     label: "BMI",
                     value: String(format: "%.1f", bmi),
-                    tint: .cyan
+                    tint: .cyan,
+                    metric: .bmi
                 )
             }
 
@@ -373,28 +413,36 @@ struct ContentView: View {
                     icon: "ruler",
                     label: "Waist",
                     value: String(format: "%.1f cm", waist),
-                    tint: .indigo
+                    tint: .indigo,
+                    metric: .waist
                 )
             }
         }
         .frame(minHeight: 42)
     }
 
-    private func metricColumn(icon: String, label: String, value: String, tint: Color) -> some View {
-        VStack(spacing: 3) {
-            HStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(tint)
-                Text(label)
-                    .font(.system(size: 11, weight: .medium, design: .rounded))
-                    .foregroundStyle(.secondary)
+    private func metricColumn(icon: String, label: String, value: String, tint: Color, metric: ChartMetric) -> some View {
+        Button {
+            trendsMetric = metric
+        } label: {
+            VStack(spacing: 3) {
+                HStack(spacing: 4) {
+                    Image(systemName: icon)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(tint)
+                    Text(label)
+                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                        .foregroundStyle(.secondary)
+                }
+                Text(value)
+                    .font(.system(size: 19, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
             }
-            Text(value)
-                .font(.system(size: 19, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(.primary)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(label) \(value), open trends")
     }
 
     // MARK: - Held Weigh-In Review Pill
@@ -463,5 +511,18 @@ struct ContentView: View {
         let dayFmt = DateFormatter()
         dayFmt.dateFormat = cal.isDate(date, equalTo: Date(), toGranularity: .year) ? "MMM d" : "MMM d, yyyy"
         return dayFmt.string(from: date)
+    }
+}
+
+private struct DashedTrendGlyph: View {
+    let color: Color
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Capsule().fill(color).frame(width: 4, height: 2)
+            Capsule().fill(color).frame(width: 4, height: 2)
+            Capsule().fill(color).frame(width: 4, height: 2)
+        }
+        .accessibilityHidden(true)
     }
 }

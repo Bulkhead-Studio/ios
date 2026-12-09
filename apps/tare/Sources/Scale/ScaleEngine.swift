@@ -63,6 +63,9 @@ final class ScaleEngine: NSObject {
     private var inFlightApprovalIDs: Set<UUID> = []
     private var bgTask: UIBackgroundTaskIdentifier = .invalid
     private var resetTransientPhaseWorkItem: DispatchWorkItem?
+    #if DEBUG
+    private var previewForcePaired = false
+    #endif
 
     var currentGuardBand: WeighInGuardBand? {
         WeighInGuard.acceptedBand(
@@ -73,7 +76,10 @@ final class ScaleEngine: NSObject {
     }
 
     var isPaired: Bool {
-        UserDefaults.standard.string(forKey: Keys.scaleUUID) != nil
+        #if DEBUG
+        if previewForcePaired { return true }
+        #endif
+        return UserDefaults.standard.string(forKey: Keys.scaleUUID) != nil
     }
 
     var latestWeighIn: HealthWeighIn? { weighIns.first }
@@ -143,6 +149,12 @@ final class ScaleEngine: NSObject {
     // MARK: - HealthKit & Profile Actions
 
     func bootstrapOnActive() async {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--ui-preview-fixture") {
+            loadDebugPreviewFixture()
+            return
+        }
+        #endif
         let granted = await health.requestAuthorization()
         if granted {
             profile = await health.refreshProfileFromHealth(current: profile)
@@ -162,7 +174,7 @@ final class ScaleEngine: NSObject {
         let (entries, summary) = await health.fetchArchive(profile: profile)
         weighIns = entries
         audit = summary
-        if health.isAvailable {
+        if health.isAvailable && !entries.isEmpty {
             let refreshed = WeighInGuard.baselinePoints(from: entries)
             baselineHistory = refreshed
             health.saveBaselineHistory(refreshed)
@@ -765,3 +777,77 @@ extension ScaleEngine: CBPeripheralDelegate {
         }
     }
 }
+
+#if DEBUG
+extension ScaleEngine {
+    /// Strictly in-memory synthetic dataset used only when launched with `--ui-preview-fixture` for Simulator QA.
+    /// Never writes to HealthKit or UserDefaults, and never runs on normal app launches.
+    func loadDebugPreviewFixture() {
+        let cal = Calendar.current
+        let now = Date()
+        let offsets: [Double] = [
+            0.0, 0.25, 0.15, -0.35, 0.40, 0.85, 1.05, 0.90, 0.55, 0.30,
+            0.65, 1.10, 0.45, 0.80, 1.35, 1.25, 1.50, 1.45, 0.95, 1.40,
+            0.60, 0.95, 1.15, 1.25, 1.00, 1.30, 1.20, 1.45, 1.35, 1.60
+        ]
+        var synthetic: [HealthWeighIn] = []
+        for day in 0..<95 {
+            guard let date = cal.date(byAdding: .day, value: -day, to: now) else { continue }
+            let drift = Double(day) * 0.028
+            let wave = day < offsets.count ? offsets[day] : (sin(Double(day) * 0.55) * 0.45 + 0.55)
+            let weight = 77.9 + drift * 0.6 + (day == 0 ? 0.0 : wave * 0.55)
+            let fat = 15.2 + Double(day) * 0.014 + (day % 3 == 0 ? 0.15 : -0.1)
+            let lean = weight * (1.0 - fat / 100.0)
+            let bmi = weight / (1.78 * 1.78)
+            let waist: Double? = (day % 7 == 0) ? (81.4 + Double(day) * 0.025) : nil
+            synthetic.append(HealthWeighIn(
+                id: UUID(),
+                date: date,
+                weightKg: (weight * 100).rounded() / 100,
+                bodyFatPercent: (fat * 10).rounded() / 10,
+                bmi: (bmi * 10).rounded() / 10,
+                leanMassKg: (lean * 10).rounded() / 10,
+                waistCm: waist.map { ($0 * 10).rounded() / 10 },
+                sourceName: day < 25 ? "Tare" : "Apple Health",
+                isOwnedByTare: day < 25,
+                capturedInBackground: day % 2 == 0,
+                ownedSampleUUIDs: [],
+                externalUUID: nil
+            ))
+        }
+        weighIns = synthetic
+        baselineHistory = WeighInGuard.baselinePoints(from: synthetic)
+        let band = WeighInGuard.acceptedBand(baselineHistory: baselineHistory, referenceDate: now, settings: guardSettings)
+        let baseKg = band?.baselineKg ?? 78.2
+        let threshKg = band?.thresholdKg ?? 4.3
+        heldWeighIns = [
+            HeldWeighIn(
+                id: UUID(),
+                date: now.addingTimeInterval(-1200),
+                weightKg: 61.40,
+                impedanceOhm: 515,
+                baselineKg: baseKg,
+                deltaKg: 61.40 - baseKg,
+                thresholdKg: threshKg,
+                capturedInBackground: true
+            )
+        ]
+        let earliest = synthetic.last?.date ?? now
+        let latest = synthetic.first?.date ?? now
+        audit = HealthArchiveAudit(
+            totalWeighIns: synthetic.count,
+            totalWaistRecords: synthetic.compactMap(\.waistCm).count,
+            earliestDate: earliest,
+            latestDate: latest,
+            sources: [
+                HealthSourceStats(name: "Tare", weightCount: 25, fatCount: 25, waistCount: 4, earliestDate: earliest, latestDate: latest),
+                HealthSourceStats(name: "Apple Health", weightCount: 70, fatCount: 70, waistCount: 10, earliestDate: earliest, latestDate: latest)
+            ],
+            latestExternalFat: nil,
+            fittedBaseline: nil
+        )
+        previewForcePaired = true
+        phase = .armed
+    }
+}
+#endif
