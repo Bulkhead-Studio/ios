@@ -75,9 +75,64 @@ struct PendingWidgetDelta: Codable, Equatable, Sendable {
     }
 }
 
+struct PendingExternalMeal: Codable, Equatable, Sendable {
+    let id: UUID
+    let dateString: String
+    let proteinPoints: Double
+    let carbPoints: Double
+    let fatPoints: Double
+    let alcoholPoints: Double
+    let cheatPoints: Double
+    let fiberGrams: Double?
+    let waterMilliliters: Double?
+    let label: String
+    let emoji: String?
+    let note: String?
+    let timestamp: Date
+
+    init(
+        id: UUID = UUID(),
+        dateString: String,
+        proteinPoints: Double = 0,
+        carbPoints: Double = 0,
+        fatPoints: Double = 0,
+        alcoholPoints: Double = 0,
+        cheatPoints: Double = 0,
+        fiberGrams: Double? = nil,
+        waterMilliliters: Double? = nil,
+        label: String,
+        emoji: String? = nil,
+        note: String? = nil,
+        timestamp: Date = .now
+    ) {
+        self.id = id
+        self.dateString = dateString
+        self.proteinPoints = max(0, proteinPoints)
+        self.carbPoints = max(0, carbPoints)
+        self.fatPoints = max(0, fatPoints)
+        self.alcoholPoints = max(0, alcoholPoints)
+        self.cheatPoints = max(0, cheatPoints)
+        self.fiberGrams = fiberGrams.flatMap { $0 > 0 ? $0 : nil }
+        self.waterMilliliters = waterMilliliters.flatMap { $0 > 0 ? $0 : nil }
+        self.label = label
+        self.emoji = emoji
+        self.note = note
+        self.timestamp = timestamp
+    }
+
+    var estimatedCalories: Double {
+        (proteinPoints * 200) +
+        (carbPoints * 200) +
+        (fatPoints * 120) +
+        (alcoholPoints * 200) +
+        (cheatPoints * 200)
+    }
+}
+
 enum GramSharedStore {
     private static let snapshotKey = "gram.widget.snapshot.v1"
     private static let pendingDeltasKey = "gram.widget.pendingDeltas.v1"
+    private static let pendingMealsKey = "gram.widget.pendingMeals.v1"
 
     static func loadSnapshot(
         from defaults: UserDefaults = GramConfig.sharedDefaults,
@@ -176,6 +231,67 @@ enum GramSharedStore {
     ) {
         if let data = try? JSONEncoder().encode(deltas) {
             defaults.set(data, forKey: pendingDeltasKey)
+        }
+    }
+
+    @discardableResult
+    static func recordExternalMeal(
+        _ meal: PendingExternalMeal,
+        now: Date = .now,
+        calendar: Calendar = .current,
+        defaults: UserDefaults = GramConfig.sharedDefaults
+    ) -> GramWidgetSnapshot {
+        let todayKey = now.isoDateString(calendar: calendar)
+        var snapshot = loadSnapshot(from: defaults, today: now, calendar: calendar)
+
+        if meal.dateString == todayKey {
+            snapshot.proteinCurrent = max(0, snapshot.proteinCurrent + meal.proteinPoints)
+            snapshot.carbCurrent = max(0, snapshot.carbCurrent + meal.carbPoints)
+            snapshot.fatCurrent = max(0, snapshot.fatCurrent + meal.fatPoints)
+            snapshot.alcoholCurrent = max(0, snapshot.alcoholCurrent + meal.alcoholPoints)
+            snapshot.cheatCurrent = max(0, snapshot.cheatCurrent + meal.cheatPoints)
+            snapshot.dateString = todayKey
+            snapshot.totalCalories =
+                (snapshot.proteinCurrent * 200) +
+                (snapshot.carbCurrent * 200) +
+                (snapshot.fatCurrent * 120) +
+                (snapshot.alcoholCurrent * 200) +
+                (snapshot.cheatCurrent * 200)
+            saveSnapshot(snapshot, to: defaults)
+        }
+
+        var pending = loadPendingExternalMeals(from: defaults)
+        pending.append(meal)
+        savePendingExternalMeals(pending, to: defaults)
+        return snapshot
+    }
+
+    static func loadPendingExternalMeals(
+        from defaults: UserDefaults = GramConfig.sharedDefaults
+    ) -> [PendingExternalMeal] {
+        guard let data = defaults.data(forKey: pendingMealsKey),
+              let decoded = try? JSONDecoder().decode([PendingExternalMeal].self, from: data) else {
+            return []
+        }
+        return decoded
+    }
+
+    static func drainPendingExternalMeals(
+        from defaults: UserDefaults = GramConfig.sharedDefaults
+    ) -> [PendingExternalMeal] {
+        let pending = loadPendingExternalMeals(from: defaults)
+        if !pending.isEmpty {
+            defaults.removeObject(forKey: pendingMealsKey)
+        }
+        return pending
+    }
+
+    private static func savePendingExternalMeals(
+        _ meals: [PendingExternalMeal],
+        to defaults: UserDefaults
+    ) {
+        if let data = try? JSONEncoder().encode(meals) {
+            defaults.set(data, forKey: pendingMealsKey)
         }
     }
 }

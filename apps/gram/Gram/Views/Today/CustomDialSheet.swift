@@ -20,8 +20,17 @@ struct CustomDialSheet: View {
     @State private var fiberGrams: Double
     @State private var waterMilliliters: Double
     @State private var entryLabel = "Custom"
+    @State private var hasNamedEntry = false
+    @State private var sliderUpperBound: Double = 5.0
+    @State private var mealDescription = ""
+    @State private var isEstimating = false
+    @State private var lastEstimate: MealEstimateResult?
+    @State private var estimateError: String?
+    @State private var estimatorAvailability = MealEstimatorService.availability
     @State private var sliderTrigger = 0
     @State private var logTrigger = 0
+
+    private let estimator = MealEstimatorService()
 
     init(
         cheatMealPreset: DayTargets,
@@ -73,17 +82,21 @@ struct CustomDialSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 20) {
+                    quickDescribeBar
+                        .padding(.horizontal)
+                        .padding(.top, 6)
+
                     VStack(spacing: 2) {
                         Text(previewCalories, format: .number.precision(.fractionLength(0)))
                             .font(.largeTitle.bold().monospacedDigit())
                             .foregroundStyle(previewCalories == 0 ? .secondary : .primary)
                             .contentTransition(.numericText())
                             .animation(.snappy, value: previewCalories)
-                        Text("kcal")
+                        Text(hasNamedEntry ? "\(entryLabel) · kcal" : "kcal")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
-                    .padding(.top, 8)
 
                     ScrollView(.horizontal) {
                         HStack(spacing: 8) {
@@ -201,7 +214,155 @@ struct CustomDialSheet: View {
             }
             .sensoryFeedback(.selection, trigger: sliderTrigger)
             .sensoryFeedback(.impact(weight: .medium), trigger: logTrigger)
+            .onAppear {
+                estimatorAvailability = MealEstimatorService.availability
+            }
         }
+    }
+
+    private var quickDescribeBar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: "sparkles")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(
+                            estimatorAvailability.isAvailable
+                                ? BulkheadPalette.gaugeEmerald
+                                : .secondary
+                        )
+
+                    TextField("Describe meal (on-device)…", text: $mealDescription)
+                        .font(.subheadline)
+                        .textInputAutocapitalization(.sentences)
+                        .submitLabel(.done)
+                        .disabled(!estimatorAvailability.isAvailable || isEstimating)
+                        .onSubmit {
+                            submitQuickDescribe()
+                        }
+
+                    Button {
+                        submitQuickDescribe()
+                    } label: {
+                        if isEstimating {
+                            ProgressView()
+                                .controlSize(.small)
+                                .frame(width: 22, height: 22)
+                        } else {
+                            Image(systemName: "arrow.up.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(
+                                    canSubmitEstimate
+                                        ? BulkheadPalette.gaugeEmerald
+                                        : Color.secondary.opacity(0.4)
+                                )
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canSubmitEstimate)
+                    .accessibilityLabel("Estimate meal points on device")
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .glassEffect(
+                    .regular.tint(BulkheadPalette.gaugeEmerald.opacity(estimatorAvailability.isAvailable ? 0.10 : 0.03)).interactive(),
+                    in: .capsule
+                )
+            }
+
+            if let unavailableReason = estimatorAvailability.statusMessage {
+                Label(unavailableReason, systemImage: "cpu")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.horizontal, 6)
+            } else if let estimateError {
+                Label(estimateError, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption2)
+                    .foregroundStyle(BulkheadPalette.marineBrass)
+                    .lineLimit(2)
+                    .padding(.horizontal, 6)
+            } else if let estimate = lastEstimate {
+                HStack(spacing: 6) {
+                    Text(estimate.emoji)
+                        .font(.caption)
+                    Text(estimate.rationale.isEmpty ? estimate.title : "\(estimate.title) · \(estimate.rationale)")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button {
+                        withAnimation(.snappy) {
+                            lastEstimate = nil
+                            hasNamedEntry = false
+                            entryLabel = "Custom"
+                        }
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear estimate note")
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(BulkheadPalette.gaugeEmerald.opacity(0.10), in: .capsule)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+    }
+
+    private var canSubmitEstimate: Bool {
+        estimatorAvailability.isAvailable &&
+        !isEstimating &&
+        !mealDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func submitQuickDescribe() {
+        guard canSubmitEstimate else { return }
+        let query = mealDescription
+        isEstimating = true
+        estimateError = nil
+
+        Task {
+            do {
+                let result = try await estimator.estimate(description: query)
+                await MainActor.run {
+                    applyEstimate(result)
+                    isEstimating = false
+                }
+            } catch {
+                await MainActor.run {
+                    estimateError = error.localizedDescription
+                    isEstimating = false
+                }
+            }
+        }
+    }
+
+    private func applyEstimate(_ estimate: MealEstimateResult) {
+        let maxMacro = max(
+            estimate.proteinPoints,
+            estimate.carbPoints,
+            estimate.fatPoints,
+            estimate.alcoholPoints,
+            estimate.cheatPoints
+        )
+        if maxMacro > sliderUpperBound {
+            sliderUpperBound = MealEstimateNormalizer.maxMacroPoints
+        }
+        withAnimation(.snappy) {
+            proteinDelta = estimate.proteinPoints
+            carbDelta = estimate.carbPoints
+            fatDelta = estimate.fatPoints
+            alcoholDelta = estimate.alcoholPoints
+            cheatDelta = estimate.cheatPoints
+            lastEstimate = estimate
+        }
+        entryLabel = estimate.title
+        hasNamedEntry = true
+        sliderTrigger += 1
     }
 
     private func presetChip(systemImage: String, label: String, tint: Color = .primary, action: @escaping () -> Void) -> some View {
@@ -248,11 +409,16 @@ struct CustomDialSheet: View {
                 .foregroundStyle(category.color)
                 .frame(width: 16)
 
-            Slider(value: value, in: -5.0...5.0, step: 0.5)
+            Slider(value: value, in: -5.0...sliderUpperBound, step: 0.5)
                 .tint(category.color)
                 .onChange(of: value.wrappedValue) {
                     sliderTrigger += 1
-                    entryLabel = "Custom"
+                    if !hasNamedEntry {
+                        entryLabel = "Custom"
+                    } else if !hasPointChanges {
+                        hasNamedEntry = false
+                        entryLabel = "Custom"
+                    }
                 }
 
             Text(snapped(value.wrappedValue).pointString)
@@ -275,8 +441,10 @@ struct CustomDialSheet: View {
             fatDelta = f
             alcoholDelta = alcohol
             cheatDelta = cheat
+            lastEstimate = nil
         }
         entryLabel = label
+        hasNamedEntry = true
         sliderTrigger += 1
     }
 }

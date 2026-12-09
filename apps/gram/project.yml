@@ -16,6 +16,8 @@ packages:
     path: ../../packages/BulkheadCore
   BulkheadUI:
     path: ../../packages/BulkheadUI
+  BulkheadHealth:
+    path: ../../packages/BulkheadHealth
 
 settings:
   base:
@@ -40,6 +42,8 @@ targets:
         product: BulkheadCore
       - package: BulkheadUI
         product: BulkheadUI
+      - package: BulkheadHealth
+        product: BulkheadHealth
       - target: GramWidget
         embed: true
     settings:
@@ -91,6 +95,8 @@ targets:
         product: BulkheadCore
       - package: BulkheadUI
         product: BulkheadUI
+      - package: BulkheadHealth
+        product: BulkheadHealth
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(BULKHEAD_BUNDLE_ID_PREFIX).gram.tests

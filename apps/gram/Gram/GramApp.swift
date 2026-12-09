@@ -17,7 +17,13 @@ struct GramApp: App {
             UserGoals.self,
             WeeklySummary.self
         ])
-        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
+        // WHY: Gram uses the shared iCloud Ubiquity Container strictly for inbox/gram-meals/ CloudDocuments,
+        // NOT SwiftData CloudKit sync; explicitly disable automatic CloudKit mirroring on the local store.
+        let config = ModelConfiguration(
+            schema: schema,
+            isStoredInMemoryOnly: false,
+            cloudKitDatabase: .none
+        )
         do {
             return try ModelContainer(for: schema, configurations: [config])
         } catch {

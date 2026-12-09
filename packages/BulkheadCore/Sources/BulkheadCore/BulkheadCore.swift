@@ -26,6 +26,7 @@ public enum BulkheadContainerLayout: Sendable {
     public static let workoutsDirectory = "workouts"
     public static let dailyMetricsDirectory = "daily"
     public static let plannedWorkoutsDirectory = "inbox/planned-workouts"
+    public static let gramMealsInboxDirectory = "inbox/gram-meals"
     public static let syncStateDirectory = "sync"
     public static let syncStatusFilename = "status.json"
     public static let routinesDirectory = "strength/routines"
