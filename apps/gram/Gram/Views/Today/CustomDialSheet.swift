@@ -145,35 +145,25 @@ struct CustomDialSheet: View {
                             .font(.footnote.weight(.semibold))
                             .foregroundStyle(.secondary)
 
-                        Stepper(value: $fiberGrams, in: 0...100, step: 5) {
-                            Label {
-                                HStack {
-                                    Text("Fiber")
-                                    Spacer()
-                                    Text("\(Int(fiberGrams)) g")
-                                        .foregroundStyle(.secondary)
-                                        .monospacedDigit()
-                                }
-                            } icon: {
-                                Image(systemName: "leaf.fill")
-                                    .foregroundStyle(BulkheadPalette.gaugeEmerald)
-                            }
-                        }
+                        BulkheadVernierDial(
+                            title: "Fiber",
+                            systemImage: "leaf.fill",
+                            value: $fiberGrams,
+                            scale: VernierDialScale(range: 0...100, step: 5, majorStride: 2, halfStride: 1),
+                            unit: "g",
+                            tint: BulkheadPalette.gaugeEmerald,
+                            style: .compact
+                        )
 
-                        Stepper(value: $waterMilliliters, in: 0...6000, step: 250) {
-                            Label {
-                                HStack {
-                                    Text("Water")
-                                    Spacer()
-                                    Text("\(Int(waterMilliliters)) mL")
-                                        .foregroundStyle(.secondary)
-                                        .monospacedDigit()
-                                }
-                            } icon: {
-                                Image(systemName: "drop.fill")
-                                    .foregroundStyle(.cyan)
-                            }
-                        }
+                        BulkheadVernierDial(
+                            title: "Water",
+                            systemImage: "drop.fill",
+                            value: $waterMilliliters,
+                            scale: VernierDialScale(range: 0...6000, step: 250, majorStride: 4, halfStride: 2),
+                            unit: "mL",
+                            tint: .cyan,
+                            style: .compact
+                        )
                     }
                     .padding(.horizontal)
                 }

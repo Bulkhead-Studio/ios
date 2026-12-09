@@ -64,8 +64,9 @@ struct SettingsSheet: View {
                         }
                     }
 
-                    Stepper(
-                        String(format: "Offset: %+.1f%%", eng.profile.bodyFatOffsetPercent),
+                    BulkheadVernierDial(
+                        title: "Offset",
+                        systemImage: "dial.medium",
                         value: Binding(
                             get: { eng.profile.bodyFatOffsetPercent },
                             set: {
@@ -75,9 +76,13 @@ struct SettingsSheet: View {
                                 eng.updateProfile(p)
                             }
                         ),
-                        in: -15...15,
-                        step: 0.1
+                        scale: VernierDialScale(range: -15.0...15.0, step: 0.1, majorStride: 10, halfStride: 5),
+                        unit: "%",
+                        tint: BulkheadPalette.marineBrass,
+                        style: .compact,
+                        showsSign: true
                     )
+                    .padding(.vertical, 4)
                 } header: {
                     Label("Body Fat", systemImage: "percent")
                 } footer: {
@@ -118,8 +123,9 @@ struct SettingsSheet: View {
                         }
 
                         if eng.guardSettings.sensitivity == .custom {
-                            Stepper(
-                                String(format: "Limit: ±%.1f kg", eng.guardSettings.customThresholdKg),
+                            BulkheadVernierDial(
+                                title: "Custom Limit",
+                                systemImage: "plusminus.circle",
                                 value: Binding(
                                     get: { eng.guardSettings.customThresholdKg },
                                     set: {
@@ -128,9 +134,18 @@ struct SettingsSheet: View {
                                         eng.updateGuardSettings(s)
                                     }
                                 ),
-                                in: WeighInGuardSettings.minCustomThresholdKg...WeighInGuardSettings.maxCustomThresholdKg,
-                                step: 0.5
+                                scale: VernierDialScale(
+                                    range: WeighInGuardSettings.minCustomThresholdKg...WeighInGuardSettings.maxCustomThresholdKg,
+                                    step: 0.5,
+                                    majorStride: 2,
+                                    halfStride: 1
+                                ),
+                                unit: "kg",
+                                tint: BulkheadPalette.marineBrass,
+                                style: .compact,
+                                customDisplayText: { String(format: "±%.1f kg", $0) }
                             )
+                            .padding(.vertical, 4)
                         }
                     }
                 } header: {
@@ -153,15 +168,33 @@ struct SettingsSheet: View {
 
                 // Profile (auto-synced from Apple Health)
                 Section {
-                    Stepper("Height: \(Int(eng.profile.heightCm.rounded())) cm", value: Binding(
-                        get: { Int(eng.profile.heightCm.rounded()) },
-                        set: { var p = eng.profile; p.heightCm = Double($0); eng.updateProfile(p) }
-                    ), in: 120...220)
+                    BulkheadVernierDial(
+                        title: "Height",
+                        systemImage: "ruler",
+                        value: Binding(
+                            get: { eng.profile.heightCm.rounded() },
+                            set: { var p = eng.profile; p.heightCm = $0.rounded(); eng.updateProfile(p) }
+                        ),
+                        scale: VernierDialScale(range: 120...220, step: 1, majorStride: 10, halfStride: 5),
+                        unit: "cm",
+                        tint: BulkheadPalette.gaugeEmerald,
+                        style: .compact
+                    )
+                    .padding(.vertical, 4)
 
-                    Stepper("Age: \(eng.profile.ageYears)", value: Binding(
-                        get: { eng.profile.ageYears },
-                        set: { var p = eng.profile; p.ageYears = $0; eng.updateProfile(p) }
-                    ), in: 12...100)
+                    BulkheadVernierDial(
+                        title: "Age",
+                        systemImage: "calendar",
+                        value: Binding(
+                            get: { Double(eng.profile.ageYears) },
+                            set: { var p = eng.profile; p.ageYears = Int($0.rounded()); eng.updateProfile(p) }
+                        ),
+                        scale: VernierDialScale(range: 12...100, step: 1, majorStride: 10, halfStride: 5),
+                        unit: "yr",
+                        tint: BulkheadPalette.hullSteel,
+                        style: .compact
+                    )
+                    .padding(.vertical, 4)
 
                     Picker("Sex", selection: Binding(
                         get: { eng.profile.sex },

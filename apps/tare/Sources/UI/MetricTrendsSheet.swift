@@ -21,19 +21,44 @@ struct MetricTrendsSheet: View {
     @State private var scrubbedPoint: MetricTrendPoint?
     @State private var selectedMonthKey: String?
     @State private var showLogSheet = false
+    @State private var snapshot = MetricTrendsSnapshot.empty
+
+    private struct MetricTrendsSnapshot: Equatable {
+        let analysis: MetricTrendAnalysis
+        let window: MetricTrendWindow
+        let yDomain: ClosedRange<Double>
+        let metricEntries: [(entry: HealthWeighIn, value: Double)]
+        let monthBuckets: [(key: String, label: String)]
+        let filteredLogs: [(entry: HealthWeighIn, value: Double)]
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.analysis == rhs.analysis
+                && lhs.window == rhs.window
+                && lhs.yDomain == rhs.yDomain
+                && lhs.metricEntries.count == rhs.metricEntries.count
+                && lhs.filteredLogs.count == rhs.filteredLogs.count
+        }
+
+        static let empty = MetricTrendsSnapshot(
+            analysis: MetricTrendEngine.analyze([], metric: .weight),
+            window: MetricTrendEngine.analyze([], metric: .weight).window(for: .thirtyDays, pageOffset: 0),
+            yDomain: 0...100,
+            metricEntries: [],
+            monthBuckets: [],
+            filteredLogs: []
+        )
+    }
 
     init(initialMetric: ChartMetric) {
         self.initialMetric = initialMetric
         _selectedMetric = State(initialValue: initialMetric)
     }
 
-    private var analysis: MetricTrendAnalysis {
-        MetricTrendEngine.analyze(engine.weighIns, metric: selectedMetric)
-    }
-
-    private var currentWindow: MetricTrendWindow {
-        analysis.window(for: selectedRange, pageOffset: pageOffset)
-    }
+    private var analysis: MetricTrendAnalysis { snapshot.analysis }
+    private var currentWindow: MetricTrendWindow { snapshot.window }
+    private var yDomain: ClosedRange<Double> { snapshot.yDomain }
+    private var monthBuckets: [(key: String, label: String)] { snapshot.monthBuckets }
+    private var filteredLogs: [(entry: HealthWeighIn, value: Double)] { snapshot.filteredLogs }
 
     private var activeLatestPoint: MetricTrendPoint? {
         if pageOffset > 0 {
@@ -63,57 +88,63 @@ struct MetricTrendsSheet: View {
             : Color(red: 0.95, green: 0.97, blue: 0.99)
     }
 
-    private var metricEntries: [(entry: HealthWeighIn, value: Double)] {
-        engine.weighIns.compactMap { entry in
-            guard let val = selectedMetric.value(from: entry), val.isFinite else { return nil }
-            return (entry, val)
-        }
-    }
-
-    private var monthBuckets: [(key: String, label: String)] {
-        var seen: Set<String> = []
-        var result: [(String, String)] = []
-        let cal = Calendar.current
-        let fmt = DateFormatter()
-        fmt.dateFormat = "MMM yyyy"
-        for item in metricEntries {
-            let comps = cal.dateComponents([.year, .month], from: item.entry.date)
-            guard let year = comps.year, let month = comps.month else { continue }
-            let key = String(format: "%04d-%02d", year, month)
-            if seen.insert(key).inserted {
-                result.append((key, fmt.string(from: item.entry.date)))
-            }
-        }
-        return result
-    }
-
     private var selectedMonthLabel: String {
         guard let key = selectedMonthKey else { return "All" }
         return monthBuckets.first(where: { $0.key == key })?.label ?? "All"
     }
 
-    private var filteredLogs: [(entry: HealthWeighIn, value: Double)] {
-        guard let key = selectedMonthKey else { return metricEntries }
-        let cal = Calendar.current
-        return metricEntries.filter { item in
-            let comps = cal.dateComponents([.year, .month], from: item.entry.date)
-            guard let year = comps.year, let month = comps.month else { return false }
-            return String(format: "%04d-%02d", year, month) == key
-        }
-    }
-
-    private var yDomain: ClosedRange<Double> {
-        let points = currentWindow.points
-        let values = points.flatMap { [$0.rawValue, $0.rollingAverage] }
-        guard let lo = values.min(), let hi = values.max() else { return 0...100 }
-        let minSpan = max(selectedMetric.noiseDeadband * 4.0, 0.8)
-        let span = max(hi - lo, minSpan)
-        let pad = max(span * 0.14, 0.25)
-        return (lo - pad)...(hi + pad)
-    }
-
     private var showPointMarkers: Bool {
         currentWindow.points.count <= 45 && !currentWindow.isDownsampled
+    }
+
+    private func rebuildSnapshot() {
+        let computedAnalysis = MetricTrendEngine.analyze(engine.weighIns, metric: selectedMetric)
+        let computedWindow = computedAnalysis.window(for: selectedRange, pageOffset: pageOffset)
+        let values = computedWindow.points.flatMap { [$0.rawValue, $0.rollingAverage] }
+        let domain: ClosedRange<Double>
+        if let lo = values.min(), let hi = values.max() {
+            let minSpan = max(selectedMetric.noiseDeadband * 4.0, 0.8)
+            let span = max(hi - lo, minSpan)
+            let pad = max(span * 0.14, 0.25)
+            domain = (lo - pad)...(hi + pad)
+        } else {
+            domain = 0...100
+        }
+
+        let entries: [(entry: HealthWeighIn, value: Double)] = engine.weighIns.compactMap { entry in
+            guard let val = selectedMetric.value(from: entry), val.isFinite else { return nil }
+            return (entry, val)
+        }
+        let cal = Calendar.current
+        var seen: Set<String> = []
+        var buckets: [(String, String)] = []
+        for item in entries {
+            let comps = cal.dateComponents([.year, .month], from: item.entry.date)
+            guard let year = comps.year, let month = comps.month else { continue }
+            let key = String(format: "%04d-%02d", year, month)
+            if seen.insert(key).inserted {
+                buckets.append((key, Self.monthFormatter.string(from: item.entry.date)))
+            }
+        }
+        let filtered: [(entry: HealthWeighIn, value: Double)]
+        if let key = selectedMonthKey {
+            filtered = entries.filter { item in
+                let comps = cal.dateComponents([.year, .month], from: item.entry.date)
+                guard let year = comps.year, let month = comps.month else { return false }
+                return String(format: "%04d-%02d", year, month) == key
+            }
+        } else {
+            filtered = entries
+        }
+
+        snapshot = MetricTrendsSnapshot(
+            analysis: computedAnalysis,
+            window: computedWindow,
+            yDomain: domain,
+            metricEntries: entries,
+            monthBuckets: buckets,
+            filteredLogs: filtered
+        )
     }
 
     var body: some View {
@@ -169,26 +200,38 @@ struct MetricTrendsSheet: View {
                 abs($0.date.timeIntervalSince(target)) < abs($1.date.timeIntervalSince(target))
             }
         }
+        .onAppear {
+            rebuildSnapshot()
+        }
+        .onChange(of: engine.weighIns) { _, _ in
+            rebuildSnapshot()
+        }
         .onChange(of: selectedMetric) { _, _ in
             pageOffset = 0
             rawSelectionDate = nil
             scrubbedPoint = nil
             selectedMonthKey = nil
+            rebuildSnapshot()
         }
         .onChange(of: selectedRange) { _, _ in
             pageOffset = 0
             rawSelectionDate = nil
             scrubbedPoint = nil
+            rebuildSnapshot()
         }
         .onChange(of: pageOffset) { _, _ in
             rawSelectionDate = nil
             scrubbedPoint = nil
+            rebuildSnapshot()
+        }
+        .onChange(of: selectedMonthKey) { _, _ in
+            rebuildSnapshot()
         }
         .sheet(isPresented: $showLogSheet) {
             LogMeasurementSheet(
                 defaultMode: selectedMetric == .waist ? .attach : .manual
             )
-            .presentationDetents([.medium])
+            .presentationDetents([.medium, .large])
         }
     }
 
@@ -378,13 +421,15 @@ struct MetricTrendsSheet: View {
 
     private var dualSeriesChart: some View {
         let points = currentWindow.points
+        let domain = yDomain
+        let floor = domain.lowerBound
         let latestID = points.last?.id
 
         return Chart {
             ForEach(points) { point in
                 AreaMark(
                     x: .value("Date", point.date),
-                    yStart: .value("Floor", yDomain.lowerBound),
+                    yStart: .value("Floor", floor),
                     yEnd: .value(selectedMetric.fullTitle, point.rawValue)
                 )
                 .interpolationMethod(.linear)
@@ -507,11 +552,7 @@ struct MetricTrendsSheet: View {
             Image(systemName: selectedMetric.icon)
                 .font(.system(size: 24, weight: .medium))
                 .foregroundStyle(.tertiary)
-            Text(
-                pageOffset > 0
-                    ? "No readings in \(Self.formatWindowSpan(start: currentWindow.startDate, end: currentWindow.endDate))"
-                    : "Log at least 2 days of \(selectedMetric.lowercaseLabel) to plot trends"
-            )
+            Text(emptyPlaceholderText)
             .font(.system(size: 13, weight: .medium, design: .rounded))
             .foregroundStyle(.secondary)
             .multilineTextAlignment(.center)
@@ -522,6 +563,17 @@ struct MetricTrendsSheet: View {
             Color.primary.opacity(colorScheme == .dark ? 0.04 : 0.03),
             in: RoundedRectangle(cornerRadius: 18, style: .continuous)
         )
+    }
+
+    private var emptyPlaceholderText: String {
+        if pageOffset > 0 {
+            let span = Self.formatWindowSpan(start: currentWindow.startDate, end: currentWindow.endDate)
+            if currentWindow.points.count == 1 {
+                return "Only 1 reading in \(span) — needs 2 to plot"
+            }
+            return "No readings in \(span)"
+        }
+        return "Log at least 2 days of \(selectedMetric.lowercaseLabel) to plot trends"
     }
 
     private var legendRow: some View {
@@ -834,7 +886,11 @@ struct MetricTrendsSheet: View {
                     ForEach(visibleLogs, id: \.entry.id) { item in
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(selectedMetric.formattedValue(item.value))
+                                Text(
+                                    selectedMetric == .weight
+                                        ? String(format: "%.2f kg", item.value)
+                                        : selectedMetric.formattedValue(item.value)
+                                )
                                     .font(.system(size: 17, weight: .semibold, design: .rounded))
                                     .monospacedDigit()
                                     .foregroundStyle(.primary)
@@ -883,35 +939,69 @@ struct MetricTrendsSheet: View {
 
     // MARK: - Formatting Helpers
 
-    private static func formatHeroDate(_ date: Date) -> String {
+    private static let monthFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "MMM yyyy"
+        return fmt
+    }()
+
+    private static let heroDateFormatter: DateFormatter = {
         let fmt = DateFormatter()
         fmt.dateFormat = "d MMM yyyy"
-        return fmt.string(from: date)
+        return fmt
+    }()
+
+    private static let logTimestampFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "d MMM yyyy · HH:mm"
+        return fmt
+    }()
+
+    private static let dayMonthFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "d MMM"
+        return fmt
+    }()
+
+    private static let monthShortFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "MMM"
+        return fmt
+    }()
+
+    private static let monthYearShortFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "MMM ''yy"
+        return fmt
+    }()
+
+    private static let yearFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy"
+        return fmt
+    }()
+
+    private static func formatHeroDate(_ date: Date) -> String {
+        heroDateFormatter.string(from: date)
     }
 
     private static func formatLogTimestamp(_ date: Date) -> String {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "d MMM yyyy · HH:mm"
-        return fmt.string(from: date)
+        logTimestampFormatter.string(from: date)
     }
 
     private static func formatWindowSpan(start: Date, end: Date) -> String {
         let cal = Calendar.current
         let sameYear = cal.component(.year, from: start) == cal.component(.year, from: end)
-        let fmt = DateFormatter()
-        fmt.dateFormat = sameYear ? "d MMM" : "MMM ''yy"
+        let fmt = sameYear ? dayMonthFormatter : monthYearShortFormatter
         return "\(fmt.string(from: start)) – \(fmt.string(from: end))"
     }
 
     private static func axisLabel(for date: Date, range: TrendWindowRange, points: [MetricTrendPoint]) -> String {
-        let fmt = DateFormatter()
         switch range {
-        case .thirtyDays:
-            fmt.dateFormat = "d MMM"
-        case .threeMonths, .sixMonths:
-            fmt.dateFormat = "d MMM"
+        case .thirtyDays, .threeMonths, .sixMonths:
+            return dayMonthFormatter.string(from: date)
         case .oneYear:
-            fmt.dateFormat = "MMM"
+            return monthShortFormatter.string(from: date)
         case .all:
             let spanDays: Double
             if let first = points.first?.date, let last = points.last?.date {
@@ -919,9 +1009,8 @@ struct MetricTrendsSheet: View {
             } else {
                 spanDays = 0
             }
-            fmt.dateFormat = spanDays > 400 ? "yyyy" : "MMM ''yy"
+            return (spanDays > 400 ? yearFormatter : monthYearShortFormatter).string(from: date)
         }
-        return fmt.string(from: date)
     }
 }
 

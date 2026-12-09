@@ -18,14 +18,11 @@ struct ContentView: View {
     @State private var selectedMetric: ChartMetric = .weight
     @State private var selectedRange: TrendRange = .month
     @State private var scrubbedBucket: TrendBucket?
+    @State private var cachedWeightTrendKg: Double?
 
-    private var weightTrendAnalysis: MetricTrendAnalysis {
-        MetricTrendEngine.analyze(engine.weighIns, metric: .weight)
-    }
-
-    private var latestWeightTrendKg: Double? {
-        guard weightTrendAnalysis.dailyPoints.count >= 2 else { return nil }
-        return weightTrendAnalysis.latestPoint?.rollingAverage
+    private func refreshWeightTrend() {
+        let analysis = MetricTrendEngine.analyze(engine.weighIns, metric: .weight)
+        cachedWeightTrendKg = analysis.dailyPoints.count >= 2 ? analysis.latestPoint?.rollingAverage : nil
     }
 
     private var displayedWeight: Double? {
@@ -170,7 +167,7 @@ struct ContentView: View {
         .sensoryFeedback(.selection, trigger: scrubbedBucket?.id)
         .sheet(isPresented: $showLogSheet) {
             LogMeasurementSheet()
-                .presentationDetents([.medium])
+                .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $showHistory) {
             HistorySheet()
@@ -192,10 +189,17 @@ struct ContentView: View {
                 }
             }
         }
+        .onAppear {
+            refreshWeightTrend()
+        }
+        .onChange(of: engine.weighIns) { _, _ in
+            refreshWeightTrend()
+        }
         .task {
             if !TareRuntime.isRunningUnitTests {
                 await engine.bootstrapOnActive()
             }
+            refreshWeightTrend()
             if engine.pendingOpenHeldSheet {
                 engine.pendingOpenHeldSheet = false
                 if !engine.heldWeighIns.isEmpty {
@@ -308,6 +312,8 @@ struct ContentView: View {
                         Text(weight, format: .number.precision(.fractionLength(2)))
                             .font(.system(size: 54, weight: .bold, design: .rounded))
                             .monospacedDigit()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
                             .contentTransition(.numericText(value: weight))
                             .foregroundStyle(.primary)
 
@@ -315,6 +321,7 @@ struct ContentView: View {
                             .font(.system(size: 18, weight: .semibold, design: .rounded))
                             .foregroundStyle(.secondary)
                     }
+                    .padding(.horizontal, 16)
 
                     if engine.phase == .measuring {
                         Image(systemName: "waveform.path.ecg")
@@ -341,7 +348,7 @@ struct ContentView: View {
                             }
                         }
 
-                        if scrubbedBucket == nil, let trendKg = latestWeightTrendKg {
+                        if scrubbedBucket == nil, let trendKg = cachedWeightTrendKg {
                             let trendColor = ChartMetric.weight.trendLineColor(for: colorScheme)
                             HStack(spacing: 5) {
                                 DashedTrendGlyph(color: trendColor)

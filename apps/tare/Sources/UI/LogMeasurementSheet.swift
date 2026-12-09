@@ -1,12 +1,14 @@
-// LogMeasurementSheet.swift — Minimal manual entry for Apple Health Body Measurements linked to a weigh-in.
+// LogMeasurementSheet.swift — Tactile Vernier dial manual entry for Apple Health Body Measurements linked to a weigh-in.
 // INVARIANT: Only accepts Apple Health-native Body Measurements (Weight, Body Fat %, Waist cm) linked by timestamp/externalUUID.
-// WHY: Keeps Tare focused as a clean Apple Health input bridge rather than a separate health database.
+// WHY: Replaces numeric keypads with 120 Hz machined Vernier ruler dials so Waist and manual weigh-ins take one thumb flick.
 
+import BulkheadUI
 import SwiftUI
 
 struct LogMeasurementSheet: View {
     @Environment(ScaleEngine.self) private var engine
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
 
     enum EntryMode: String, CaseIterable, Identifiable {
         case attach = "Attach to Weigh-In"
@@ -14,12 +16,33 @@ struct LogMeasurementSheet: View {
         var id: String { rawValue }
     }
 
+    enum WeightPrecision: String, CaseIterable, Identifiable {
+        case scaleStep = "0.05 kg"
+        case fineStep = "0.01 kg"
+        var id: String { rawValue }
+
+        var dialScale: VernierDialScale {
+            switch self {
+            case .scaleStep:
+                return VernierDialScale(range: 20.0...250.0, step: 0.05, majorStride: 20, halfStride: 10, precision: 2)
+            case .fineStep:
+                return VernierDialScale(range: 20.0...250.0, step: 0.01, majorStride: 10, halfStride: 5, precision: 2)
+            }
+        }
+    }
+
+    private static let fatScale = VernierDialScale(range: 3.0...60.0, step: 0.1, majorStride: 10, halfStride: 5)
+    private static let waistScale = VernierDialScale(range: 30.0...220.0, step: 0.1, majorStride: 10, halfStride: 5)
+
     let preselectedWeighIn: HealthWeighIn?
 
     @State private var mode: EntryMode
-    @State private var weightText = ""
-    @State private var fatText = ""
-    @State private var waistText = ""
+    @State private var weightPrecision: WeightPrecision = .scaleStep
+    @State private var weightKg: Double = 75.00
+    @State private var waistCm: Double = 80.0
+    @State private var includeBodyFat = false
+    @State private var bodyFatPercent: Double = 16.0
+    @State private var includeWaistInManual = false
     @State private var date = Date()
     @State private var isSaving = false
 
@@ -32,24 +55,31 @@ struct LogMeasurementSheet: View {
         preselectedWeighIn ?? engine.latestWeighIn
     }
 
+    private var previousWaistCm: Double? {
+        targetWeighIn?.waistCm ?? engine.weighIns.compactMap(\.waistCm).first
+    }
+
     private var canSave: Bool {
         switch mode {
         case .attach:
-            guard targetWeighIn != nil, let w = parseDouble(waistText) else { return false }
-            return w >= 30 && w <= 220
+            return targetWeighIn != nil && (30.0...220.0).contains(waistCm)
         case .manual:
-            guard let kg = parseDouble(weightText), kg >= 20, kg <= 300 else { return false }
-            if !fatText.isEmpty, let f = parseDouble(fatText), !(3...65).contains(f) { return false }
-            if !waistText.isEmpty, let w = parseDouble(waistText), !(30...220).contains(w) { return false }
+            guard (20.0...300.0).contains(weightKg) else { return false }
+            if includeBodyFat && !(3.0...65.0).contains(bodyFatPercent) { return false }
+            if includeWaistInManual && !(30.0...220.0).contains(waistCm) { return false }
             return true
         }
     }
 
+    private var waistTint: Color {
+        colorScheme == .light ? Color(red: 0.36, green: 0.32, blue: 0.80) : .indigo
+    }
+
     var body: some View {
         NavigationStack {
-            Form {
-                if preselectedWeighIn == nil && engine.latestWeighIn != nil {
-                    Section {
+            ScrollView {
+                VStack(spacing: 16) {
+                    if preselectedWeighIn == nil && engine.latestWeighIn != nil {
                         Picker("Mode", selection: $mode) {
                             ForEach(EntryMode.allCases) { m in
                                 Text(m.rawValue).tag(m)
@@ -57,78 +87,20 @@ struct LogMeasurementSheet: View {
                         }
                         .pickerStyle(.segmented)
                     }
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
-                }
 
-                if mode == .attach, let target = targetWeighIn {
-                    Section {
-                        HStack {
-                            Label("Weigh-In", systemImage: "scalemass")
-                            Spacer()
-                            Text(String(format: "%.2f kg · %@", target.weightKg, ContentView.formatCalmTimestamp(target.date)))
-                                .font(.system(.subheadline, design: .rounded))
-                                .foregroundStyle(.secondary)
-                        }
-
-                        HStack {
-                            Label("Waist", systemImage: "ruler")
-                            Spacer()
-                            TextField("cm", text: $waistText)
-                                .keyboardType(.decimalPad)
-                                .multilineTextAlignment(.trailing)
-                                .monospacedDigit()
-                                .frame(width: 90)
-                            Text("cm")
-                                .foregroundStyle(.secondary)
-                        }
-                    } footer: {
-                        Text("Saved to Apple Health Waist Circumference at this weigh-in's exact timestamp.")
-                    }
-                } else {
-                    Section {
-                        HStack {
-                            Label("Weight", systemImage: "scalemass")
-                            Spacer()
-                            TextField("kg", text: $weightText)
-                                .keyboardType(.decimalPad)
-                                .multilineTextAlignment(.trailing)
-                                .monospacedDigit()
-                                .frame(width: 90)
-                            Text("kg")
-                                .foregroundStyle(.secondary)
-                        }
-
-                        HStack {
-                            Label("Body Fat", systemImage: "percent")
-                            Spacer()
-                            TextField("optional", text: $fatText)
-                                .keyboardType(.decimalPad)
-                                .multilineTextAlignment(.trailing)
-                                .monospacedDigit()
-                                .frame(width: 90)
-                            Text("%")
-                                .foregroundStyle(.secondary)
-                        }
-
-                        HStack {
-                            Label("Waist", systemImage: "ruler")
-                            Spacer()
-                            TextField("optional", text: $waistText)
-                                .keyboardType(.decimalPad)
-                                .multilineTextAlignment(.trailing)
-                                .monospacedDigit()
-                                .frame(width: 90)
-                            Text("cm")
-                                .foregroundStyle(.secondary)
-                        }
-
-                        DatePicker("Date", selection: $date, in: ...Date())
-                    } footer: {
-                        Text("BMI and Lean Mass are derived automatically and saved together in Apple Health.")
+                    if mode == .attach, let target = targetWeighIn {
+                        attachContent(target: target)
+                    } else {
+                        manualContent
                     }
                 }
+                .padding(.horizontal, 18)
+                .padding(.top, 10)
+                .padding(.bottom, 24)
             }
+            .animation(.snappy(duration: 0.28), value: mode)
+            .animation(.snappy(duration: 0.25), value: includeBodyFat)
+            .animation(.snappy(duration: 0.25), value: includeWaistInManual)
             .navigationTitle(mode == .attach ? "Attach Measurement" : "Log Measurement")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -152,20 +124,173 @@ struct LogMeasurementSheet: View {
             }
             .onAppear {
                 if targetWeighIn == nil { mode = .manual }
-                if let existing = targetWeighIn?.waistCm {
-                    waistText = String(format: "%.1f", existing)
-                } else if let latestWaist = engine.weighIns.compactMap(\.waistCm).first {
-                    waistText = String(format: "%.1f", latestWaist)
+                if let existing = previousWaistCm {
+                    waistCm = Self.waistScale.value(forStep: Self.waistScale.stepIndex(for: existing))
                 }
                 if let latestW = engine.latestWeighIn?.weightKg {
-                    weightText = String(format: "%.2f", latestW)
+                    let roundedHundredth = (latestW * 100.0).rounded() / 100.0
+                    let isFiveHundredthMultiple = abs((roundedHundredth * 20.0).rounded() - (roundedHundredth * 20.0)) < 1e-4
+                    weightPrecision = isFiveHundredthMultiple ? .scaleStep : .fineStep
+                    let activeScale = weightPrecision.dialScale
+                    weightKg = activeScale.value(forStep: activeScale.stepIndex(for: roundedHundredth))
+                }
+                if let latestFat = engine.weighIns.compactMap(\.bodyFatPercent).first {
+                    bodyFatPercent = Self.fatScale.value(forStep: Self.fatScale.stepIndex(for: latestFat))
                 }
             }
         }
     }
 
-    private func parseDouble(_ text: String) -> Double? {
-        Double(text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: "."))
+    // MARK: - Attach Waist Dial Mode
+
+    @ViewBuilder
+    private func attachContent(target: HealthWeighIn) -> some View {
+        HStack(spacing: 10) {
+            Label("Weigh-In", systemImage: "scalemass")
+                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                .foregroundStyle(.primary)
+            Spacer()
+            Text(String(format: "%.2f kg · %@", target.weightKg, ContentView.formatCalmTimestamp(target.date)))
+                .font(.system(size: 13.5, weight: .medium, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+        BulkheadVernierDial(
+            title: "Waist Circumference",
+            systemImage: "ruler",
+            value: $waistCm,
+            scale: Self.waistScale,
+            unit: "cm",
+            tint: waistTint,
+            style: .hero,
+            referenceValue: previousWaistCm
+        )
+        .padding(16)
+        .glassEffect(.regular.tint(waistTint.opacity(0.08)), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+
+        Text("Saved to Apple Health Waist Circumference at this weigh-in's exact timestamp.")
+            .font(.system(size: 12, weight: .medium, design: .rounded))
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 8)
+    }
+
+    // MARK: - Manual Weigh-In Dials Mode
+
+    private var manualContent: some View {
+        VStack(spacing: 14) {
+            VStack(spacing: 12) {
+                BulkheadVernierDial(
+                    title: "Weight",
+                    systemImage: "scalemass",
+                    value: $weightKg,
+                    scale: weightPrecision.dialScale,
+                    unit: "kg",
+                    tint: BulkheadPalette.gaugeEmerald,
+                    style: .hero,
+                    referenceValue: engine.latestWeighIn?.weightKg
+                )
+
+                Picker("Step", selection: $weightPrecision) {
+                    ForEach(WeightPrecision.allCases) { p in
+                        Text(p.rawValue).tag(p)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 190)
+            }
+            .padding(16)
+            .glassEffect(.regular.tint(BulkheadPalette.gaugeEmerald.opacity(0.08)), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+
+            optionalDialCard(
+                title: "Body Fat",
+                systemImage: "percent",
+                tint: BulkheadPalette.marineBrass,
+                isIncluded: $includeBodyFat
+            ) {
+                BulkheadVernierDial(
+                    title: "Body Fat",
+                    systemImage: "percent",
+                    value: $bodyFatPercent,
+                    scale: Self.fatScale,
+                    unit: "%",
+                    tint: BulkheadPalette.marineBrass,
+                    style: .compact,
+                    referenceValue: engine.weighIns.compactMap(\.bodyFatPercent).first
+                )
+            }
+
+            optionalDialCard(
+                title: "Waist",
+                systemImage: "ruler",
+                tint: waistTint,
+                isIncluded: $includeWaistInManual
+            ) {
+                BulkheadVernierDial(
+                    title: "Waist",
+                    systemImage: "ruler",
+                    value: $waistCm,
+                    scale: Self.waistScale,
+                    unit: "cm",
+                    tint: waistTint,
+                    style: .compact,
+                    referenceValue: previousWaistCm
+                )
+            }
+
+            HStack {
+                Label("Date", systemImage: "calendar")
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                Spacer()
+                DatePicker("Date", selection: $date, in: ...Date())
+                    .labelsHidden()
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(
+                Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.045),
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
+
+            Text("BMI and Lean Mass are derived automatically and saved together in Apple Health.")
+                .font(.system(size: 12, weight: .medium, design: .rounded))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 8)
+        }
+    }
+
+    @ViewBuilder
+    private func optionalDialCard<Dial: View>(
+        title: String,
+        systemImage: String,
+        tint: Color,
+        isIncluded: Binding<Bool>,
+        @ViewBuilder dial: () -> Dial
+    ) -> some View {
+        VStack(spacing: 12) {
+            Toggle(isOn: isIncluded) {
+                Label(title, systemImage: systemImage)
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.primary)
+            }
+            .tint(tint)
+
+            if isIncluded.wrappedValue {
+                dial()
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(
+            Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.045),
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+        )
     }
 
     private func save() async {
@@ -175,13 +300,12 @@ struct LogMeasurementSheet: View {
         let ok: Bool
         switch mode {
         case .attach:
-            guard let target = targetWeighIn, let waist = parseDouble(waistText) else { return }
-            ok = await engine.attachWaist(waist, to: target)
+            guard let target = targetWeighIn else { return }
+            ok = await engine.attachWaist(waistCm, to: target)
         case .manual:
-            guard let kg = parseDouble(weightText) else { return }
-            let fat = fatText.isEmpty ? nil : parseDouble(fatText)
-            let waist = waistText.isEmpty ? nil : parseDouble(waistText)
-            ok = await engine.logManualWeighIn(weightKg: kg, bodyFatPercent: fat, waistCm: waist, date: date)
+            let fat = includeBodyFat ? bodyFatPercent : nil
+            let waist = includeWaistInManual ? waistCm : nil
+            ok = await engine.logManualWeighIn(weightKg: weightKg, bodyFatPercent: fat, waistCm: waist, date: date)
         }
         if ok { dismiss() }
     }

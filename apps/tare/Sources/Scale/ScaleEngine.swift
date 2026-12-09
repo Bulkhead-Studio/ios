@@ -62,6 +62,7 @@ final class ScaleEngine: NSObject {
     private var sessionCommitted = false
     private var inFlightApprovalIDs: Set<UUID> = []
     private var bgTask: UIBackgroundTaskIdentifier = .invalid
+    private var activeBgCommitCount = 0
     private var resetTransientPhaseWorkItem: DispatchWorkItem?
     #if DEBUG
     private var previewForcePaired = false
@@ -600,8 +601,15 @@ final class ScaleEngine: NSObject {
         syncCount += 1
 
         beginBgTaskIfNeeded()
+        activeBgCommitCount += 1
         Task { @MainActor [weak self] in
             guard let self else { return }
+            defer {
+                self.activeBgCommitCount = max(0, self.activeBgCommitCount - 1)
+                if self.activeBgCommitCount == 0 && self.armedPeripheral?.state != .connected {
+                    self.endBgTask()
+                }
+            }
             let saved = await self.health.saveLockedSafe(pending)
             if saved {
                 self.recordBaselinePoint(date: now, weightKg: sample.weightKg)
@@ -706,7 +714,9 @@ extension ScaleEngine: CBCentralManagerDelegate {
                 phase = isPaired ? .armed : .unpaired
             }
             if isPaired { armPendingConnection() }
-            endBgTask()
+            if activeBgCommitCount == 0 {
+                endBgTask()
+            }
         }
     }
 }

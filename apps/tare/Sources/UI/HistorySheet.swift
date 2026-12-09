@@ -243,7 +243,7 @@ struct HistorySheet: View {
             }
             .sheet(item: $attachTarget) { target in
                 LogMeasurementSheet(attachTo: target)
-                    .presentationDetents([.medium])
+                    .presentationDetents([.medium, .large])
             }
             .alert("Owned by Another App", isPresented: Binding(
                 get: { readOnlyNotice != nil },

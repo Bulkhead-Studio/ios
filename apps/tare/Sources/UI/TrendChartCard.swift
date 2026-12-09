@@ -83,6 +83,25 @@ struct TrendChartCard: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var rawSelectionDate: Date?
+    @State private var snapshot = HomeTrendSnapshot.empty
+
+    private struct HomeTrendSnapshot {
+        let availableMetrics: [ChartMetric]
+        let plottedPairs: [(bucket: TrendBucket, value: Double)]
+        let trendAnalysis: MetricTrendAnalysis
+        let rollingOverlayPoints: [MetricTrendPoint]
+        let yDomain: ClosedRange<Double>
+        let yShowsDecimals: Bool
+
+        static let empty = HomeTrendSnapshot(
+            availableMetrics: [.weight],
+            plottedPairs: [],
+            trendAnalysis: MetricTrendEngine.analyze([], metric: .weight),
+            rollingOverlayPoints: [],
+            yDomain: 0...100,
+            yShowsDecimals: false
+        )
+    }
 
     init(
         weighIns: [HealthWeighIn],
@@ -119,52 +138,56 @@ struct TrendChartCard: View {
         }
     }
 
-    private var availableMetrics: [ChartMetric] {
-        ChartMetric.allCases.filter { metric in
+    private var availableMetrics: [ChartMetric] { snapshot.availableMetrics }
+    private var plottedPairs: [(bucket: TrendBucket, value: Double)] { snapshot.plottedPairs }
+    private var trendAnalysis: MetricTrendAnalysis { snapshot.trendAnalysis }
+    private var rollingOverlayPoints: [MetricTrendPoint] { snapshot.rollingOverlayPoints }
+    private var yDomain: ClosedRange<Double> { snapshot.yDomain }
+    private var yShowsDecimals: Bool { snapshot.yShowsDecimals }
+
+    private func rebuildSnapshot() {
+        let metrics = ChartMetric.allCases.filter { metric in
             metric == .weight || weighIns.contains { metric.value(from: $0) != nil }
         }
-    }
-
-    private var buckets: [TrendBucket] {
-        Self.downsample(weighIns, metric: selectedMetric, for: selectedRange)
-    }
-
-    private var plottedPairs: [(bucket: TrendBucket, value: Double)] {
-        buckets.compactMap { b in
+        let buckets = Self.downsample(weighIns, metric: selectedMetric, for: selectedRange)
+        let pairs: [(bucket: TrendBucket, value: Double)] = buckets.compactMap { b in
             guard let v = selectedMetric.value(from: b) else { return nil }
             return (b, v)
         }
-    }
-
-    private var trendAnalysis: MetricTrendAnalysis {
-        MetricTrendEngine.analyze(weighIns, metric: selectedMetric)
-    }
-
-    private var rollingOverlayPoints: [MetricTrendPoint] {
-        guard plottedPairs.count >= 2 else { return [] }
-        if selectedRange == .all {
-            return trendAnalysis.window(for: .all).points
+        let analysis = MetricTrendEngine.analyze(weighIns, metric: selectedMetric)
+        let overlay: [MetricTrendPoint]
+        if pairs.count < 2 {
+            overlay = []
+        } else if selectedRange == .all {
+            overlay = analysis.window(for: .all).points
+        } else if let firstDate = pairs.first?.bucket.date, let lastDate = pairs.last?.bucket.date {
+            let cal = Calendar.current
+            let minDay = cal.startOfDay(for: firstDate)
+            let maxDay = cal.startOfDay(for: lastDate)
+            overlay = analysis.dailyPoints.filter { $0.date >= minDay && $0.date <= maxDay }
+        } else {
+            overlay = []
         }
-        guard let firstDate = plottedPairs.first?.bucket.date,
-              let lastDate = plottedPairs.last?.bucket.date else {
-            return []
+
+        let vals = pairs.map(\.value) + overlay.map(\.rollingAverage)
+        let domain: ClosedRange<Double>
+        if let lo = vals.min(), let hi = vals.max() {
+            let span = max(hi - lo, 1.0)
+            let pad = max(span * 0.15, 0.4)
+            domain = (lo - pad)...(hi + pad)
+        } else {
+            domain = 0...100
         }
-        let cal = Calendar.current
-        let minDay = cal.startOfDay(for: firstDate)
-        let maxDay = cal.startOfDay(for: lastDate)
-        return trendAnalysis.dailyPoints.filter { $0.date >= minDay && $0.date <= maxDay }
-    }
+        let showsDecimals = (domain.upperBound - domain.lowerBound) < 5.0 || selectedMetric == .bodyFat
 
-    private var yDomain: ClosedRange<Double> {
-        let vals = plottedPairs.map(\.value) + rollingOverlayPoints.map(\.rollingAverage)
-        guard let lo = vals.min(), let hi = vals.max() else { return 0...100 }
-        let span = max(hi - lo, 1.0)
-        let pad = max(span * 0.15, 0.4)
-        return (lo - pad)...(hi + pad)
-    }
-
-    private var yShowsDecimals: Bool {
-        (yDomain.upperBound - yDomain.lowerBound) < 5.0 || selectedMetric == .bodyFat
+        snapshot = HomeTrendSnapshot(
+            availableMetrics: metrics,
+            plottedPairs: pairs,
+            trendAnalysis: analysis,
+            rollingOverlayPoints: overlay,
+            yDomain: domain,
+            yShowsDecimals: showsDecimals
+        )
     }
 
     var body: some View {
@@ -192,6 +215,12 @@ struct TrendChartCard: View {
         .padding(.horizontal, 16)
         .padding(.vertical, BulkheadMetrics.compactPadding)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: BulkheadMetrics.cardCornerRadius + 6, style: .continuous))
+        .onAppear {
+            rebuildSnapshot()
+        }
+        .onChange(of: weighIns) { _, _ in
+            rebuildSnapshot()
+        }
         .onChange(of: rawSelectionDate) { _, newDate in
             guard let target = newDate, !plottedPairs.isEmpty else {
                 scrubbedBucket = nil
@@ -204,10 +233,12 @@ struct TrendChartCard: View {
         .onChange(of: selectedRange) { _, _ in
             rawSelectionDate = nil
             scrubbedBucket = nil
+            rebuildSnapshot()
         }
         .onChange(of: selectedMetric) { _, _ in
             rawSelectionDate = nil
             scrubbedBucket = nil
+            rebuildSnapshot()
         }
     }
 
@@ -366,11 +397,17 @@ struct TrendChartCard: View {
     // MARK: - Monotone Chart + Dotted 7-Day Trend Overlay
 
     private var chartBody: some View {
-        Chart {
-            ForEach(plottedPairs, id: \.bucket.id) { item in
+        let pairs = plottedPairs
+        let overlay = rollingOverlayPoints
+        let domain = yDomain
+        let floor = domain.lowerBound
+        let showsDecimals = yShowsDecimals
+
+        return Chart {
+            ForEach(pairs, id: \.bucket.id) { item in
                 AreaMark(
                     x: .value("Date", item.bucket.date),
-                    yStart: .value("Floor", yDomain.lowerBound),
+                    yStart: .value("Floor", floor),
                     yEnd: .value(selectedMetric.shortLabel, item.value)
                 )
                 .interpolationMethod(.monotone)
@@ -415,8 +452,8 @@ struct TrendChartCard: View {
                 }
             }
 
-            if rollingOverlayPoints.count >= 2 {
-                ForEach(rollingOverlayPoints) { pt in
+            if overlay.count >= 2 {
+                ForEach(overlay) { pt in
                     LineMark(
                         x: .value("Date", pt.date),
                         y: .value("Trend", pt.rollingAverage),
@@ -428,7 +465,7 @@ struct TrendChartCard: View {
                 }
             }
         }
-        .chartYScale(domain: yDomain)
+        .chartYScale(domain: domain)
         .chartXAxis {
             AxisMarks(values: .automatic(desiredCount: 4)) { value in
                 AxisValueLabel {
@@ -446,7 +483,7 @@ struct TrendChartCard: View {
                     .foregroundStyle(Color.primary.opacity(0.08))
                 AxisValueLabel {
                     if let val = value.as(Double.self) {
-                        Text(val, format: .number.precision(.fractionLength(yShowsDecimals ? 1 : 0)))
+                        Text(val, format: .number.precision(.fractionLength(showsDecimals ? 1 : 0)))
                             .font(.system(size: 10, weight: .medium, design: .rounded))
                             .monospacedDigit()
                             .foregroundStyle(.tertiary)
@@ -458,25 +495,45 @@ struct TrendChartCard: View {
         .frame(height: 142)
     }
 
+    private static let archiveDateFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "MMM ''yy"
+        return fmt
+    }()
+
+    private static let axisMonthDayFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "MMM d"
+        return fmt
+    }()
+
+    private static let axisMonthFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "MMM"
+        return fmt
+    }()
+
+    private static let axisYearFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy"
+        return fmt
+    }()
+
     private var compactArchiveLabel: String {
         let count = audit.totalWeighIns
         guard count > 0 else { return "Apple Health" }
         if let earliest = audit.earliestDate {
-            let fmt = DateFormatter()
-            fmt.dateFormat = "MMM ''yy"
-            return "\(count) · \(fmt.string(from: earliest))"
+            return "\(count) · \(Self.archiveDateFormatter.string(from: earliest))"
         }
         return "\(count) in Health"
     }
 
     private static func axisDateLabel(_ date: Date, range: TrendRange) -> String {
-        let fmt = DateFormatter()
         switch range {
-        case .month: fmt.dateFormat = "MMM d"
-        case .quarter: fmt.dateFormat = "MMM"
-        case .all: fmt.dateFormat = "yyyy"
+        case .month: return axisMonthDayFormatter.string(from: date)
+        case .quarter: return axisMonthFormatter.string(from: date)
+        case .all: return axisYearFormatter.string(from: date)
         }
-        return fmt.string(from: date)
     }
 
     // MARK: - Smart Time-Window Downsampling

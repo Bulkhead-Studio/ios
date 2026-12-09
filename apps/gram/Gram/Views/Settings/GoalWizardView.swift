@@ -132,47 +132,74 @@ struct GoalWizardView: View {
     private var bodyStatsStep: some View {
         Form {
             Section("Body Stats") {
-                HStack {
-                    Text("Height")
-                    Spacer()
-                    if useImperial {
-                        Stepper(value: $imperialHeightIn, in: 54...84, step: 1) {
-                            Text(UnitConversion.heightDisplay(UnitConversion.inchesToCm(imperialHeightIn), imperial: true))
-                                .foregroundStyle(.secondary)
-                        }
-                        .onChange(of: imperialHeightIn) {
-                            heightCm = UnitConversion.inchesToCm(imperialHeightIn)
-                        }
-                    } else {
-                        Stepper(value: $heightCm, in: 140...220, step: 1) {
-                            Text("\(Int(heightCm)) cm").foregroundStyle(.secondary)
-                        }
+                if useImperial {
+                    BulkheadVernierDial(
+                        title: "Height",
+                        systemImage: "ruler",
+                        value: $imperialHeightIn,
+                        scale: VernierDialScale(range: 54...84, step: 1, majorStride: 6, halfStride: 3),
+                        tint: BulkheadPalette.gaugeEmerald,
+                        style: .compact,
+                        customDisplayText: { UnitConversion.heightDisplay(UnitConversion.inchesToCm($0), imperial: true) }
+                    )
+                    .padding(.vertical, 4)
+                    .onChange(of: imperialHeightIn) {
+                        heightCm = UnitConversion.inchesToCm(imperialHeightIn)
                     }
+                } else {
+                    BulkheadVernierDial(
+                        title: "Height",
+                        systemImage: "ruler",
+                        value: $heightCm,
+                        scale: VernierDialScale(range: 140...220, step: 1, majorStride: 10, halfStride: 5),
+                        unit: "cm",
+                        tint: BulkheadPalette.gaugeEmerald,
+                        style: .compact
+                    )
+                    .padding(.vertical, 4)
                 }
-                HStack {
-                    Text("Weight")
-                    Spacer()
-                    if useImperial {
-                        Stepper(value: $imperialWeightLbs, in: 88...440, step: 1) {
-                            Text("\(imperialWeightLbs.formatted(.number.precision(.fractionLength(0)))) lbs")
-                                .foregroundStyle(.secondary)
-                        }
-                        .onChange(of: imperialWeightLbs) {
-                            weightKg = UnitConversion.lbsToKg(imperialWeightLbs)
-                        }
-                    } else {
-                        Stepper(value: $weightKg, in: 40...200, step: 0.5) {
-                            Text("\(weightKg.formatted(.number.precision(.fractionLength(1)))) kg").foregroundStyle(.secondary)
-                        }
+
+                if useImperial {
+                    BulkheadVernierDial(
+                        title: "Weight",
+                        systemImage: "scalemass",
+                        value: $imperialWeightLbs,
+                        scale: VernierDialScale(range: 88...440, step: 1, majorStride: 10, halfStride: 5),
+                        unit: "lbs",
+                        tint: BulkheadPalette.marineBrass,
+                        style: .compact
+                    )
+                    .padding(.vertical, 4)
+                    .onChange(of: imperialWeightLbs) {
+                        weightKg = UnitConversion.lbsToKg(imperialWeightLbs)
                     }
+                } else {
+                    BulkheadVernierDial(
+                        title: "Weight",
+                        systemImage: "scalemass",
+                        value: $weightKg,
+                        scale: VernierDialScale(range: 40...200, step: 0.5, majorStride: 10, halfStride: 5),
+                        unit: "kg",
+                        tint: BulkheadPalette.marineBrass,
+                        style: .compact
+                    )
+                    .padding(.vertical, 4)
                 }
-                HStack {
-                    Text("Age")
-                    Spacer()
-                    Stepper(value: $age, in: 16...100, step: 1) {
-                        Text("\(age)").foregroundStyle(.secondary)
-                    }
-                }
+
+                BulkheadVernierDial(
+                    title: "Age",
+                    systemImage: "calendar",
+                    value: Binding(
+                        get: { Double(age) },
+                        set: { age = Int($0.rounded()) }
+                    ),
+                    scale: VernierDialScale(range: 16...100, step: 1, majorStride: 10, halfStride: 5),
+                    unit: "yr",
+                    tint: BulkheadPalette.hullSteel,
+                    style: .compact
+                )
+                .padding(.vertical, 4)
+
                 Picker("Sex", selection: $sex) {
                     ForEach(BiologicalSex.allCases, id: \.self) {
                         Text($0.displayName).tag($0)
