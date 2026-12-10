@@ -42,6 +42,9 @@ final class ScaleEngine: NSObject {
     private(set) var scaleMAC: String?
     private(set) var driverName: String = QNScaleDriver().displayName
     private(set) var weighIns: [HealthWeighIn] = []
+    private(set) var archiveVersion: Int = 0
+    private(set) var latestWaistEntry: (waistCm: Double, date: Date)?
+    private(set) var latestBodyFatPercent: Double?
     private(set) var audit: HealthArchiveAudit = .empty
     private(set) var syncCount: Int = 0
     private(set) var holdCount: Int = 0
@@ -54,6 +57,16 @@ final class ScaleEngine: NSObject {
     var profile: UserProfile
 
     let health = HealthRepository()
+
+    @ObservationIgnored private var cachedAnalyses: [ChartMetric: MetricTrendAnalysis] = [:]
+    /// Precomputed `year * 100 + month` keys aligned 1:1 with `weighIns` (built off-main so Trends metric switching does 0 Calendar calls).
+    @ObservationIgnored private(set) var weighInMonthKeys: [Int] = []
+    @ObservationIgnored private(set) var monthLabelsByKey: [Int: String] = [:]
+    @ObservationIgnored private var isBootstrapping = false
+    @ObservationIgnored private var lastBootstrapCompletedAt: ContinuousClock.Instant?
+    @ObservationIgnored private var isReloadingHealth = false
+    @ObservationIgnored private var needsFollowUpReload = false
+    @ObservationIgnored private var lastHealthReloadCompletedAt: ContinuousClock.Instant?
 
     private var central: CBCentralManager!
     private var armedPeripheral: CBPeripheral?
@@ -91,13 +104,60 @@ final class ScaleEngine: NSObject {
         return weighIns[0].weightKg - weighIns[1].weightKg
     }
 
-    var latestWaistEntry: (waistCm: Double, date: Date)? {
-        for item in weighIns {
-            if let waist = item.waistCm {
-                return (waist, item.date)
+    /// O(1) access to the pre-warmed MetricTrendAnalysis for any metric (populated off-main during archive reloads).
+    func trendAnalysis(for metric: ChartMetric) -> MetricTrendAnalysis {
+        if let cached = cachedAnalyses[metric] {
+            return cached
+        }
+        let computed = MetricTrendEngine.analyze(weighIns, metric: metric)
+        cachedAnalyses[metric] = computed
+        return computed
+    }
+
+    private nonisolated static func computeMonthIndex(for entries: [HealthWeighIn]) -> (keys: [Int], labels: [Int: String]) {
+        let cal = Calendar.current
+        let fmt = DateFormatter()
+        fmt.dateFormat = "MMM yyyy"
+        var keys: [Int] = []
+        keys.reserveCapacity(entries.count)
+        var labels: [Int: String] = [:]
+        for entry in entries {
+            let comps = cal.dateComponents([.year, .month], from: entry.date)
+            let key = (comps.year ?? 0) * 100 + (comps.month ?? 0)
+            keys.append(key)
+            if key > 0 && labels[key] == nil {
+                labels[key] = fmt.string(from: entry.date)
             }
         }
-        return nil
+        return (keys, labels)
+    }
+
+    private func applyArchiveSnapshot(
+        entries: [HealthWeighIn],
+        summary: HealthArchiveAudit,
+        analyses: [ChartMetric: MetricTrendAnalysis],
+        monthKeys: [Int],
+        monthLabels: [Int: String]
+    ) {
+        var foundWaist: (waistCm: Double, date: Date)?
+        var foundFat: Double?
+        for item in entries {
+            if foundWaist == nil, let w = item.waistCm {
+                foundWaist = (w, item.date)
+            }
+            if foundFat == nil, let f = item.bodyFatPercent {
+                foundFat = f
+            }
+            if foundWaist != nil && foundFat != nil { break }
+        }
+        cachedAnalyses = analyses
+        weighInMonthKeys = monthKeys
+        monthLabelsByKey = monthLabels
+        latestWaistEntry = foundWaist
+        latestBodyFatPercent = foundFat
+        weighIns = entries
+        audit = summary
+        archiveVersion &+= 1
     }
 
     var currentSmartTapeEstimate: TapeBodyFatEstimate? {
@@ -171,13 +231,31 @@ final class ScaleEngine: NSObject {
 
     // MARK: - HealthKit & Profile Actions
 
-    func bootstrapOnActive() async {
+    func bootstrapOnActive(force: Bool = false) async {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--ui-preview-fixture") {
-            loadDebugPreviewFixture()
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("--ui-preview-850") {
+            loadDebugPreviewFixture(count: 850)
+            return
+        }
+        if args.contains("--ui-preview-fixture") {
+            loadDebugPreviewFixture(count: 95)
             return
         }
         #endif
+        guard !isBootstrapping else { return }
+        if !force,
+           let last = lastBootstrapCompletedAt,
+           last.duration(to: .now) < .seconds(2) {
+            if isPaired { armPendingConnection() }
+            return
+        }
+        isBootstrapping = true
+        defer {
+            isBootstrapping = false
+            lastBootstrapCompletedAt = .now
+        }
+
         let granted = await health.requestAuthorization()
         if granted {
             profile = await health.refreshProfileFromHealth(current: profile)
@@ -185,7 +263,7 @@ final class ScaleEngine: NSObject {
             health.startObservingBodyMass {
                 Task { @MainActor in
                     guard UIApplication.shared.applicationState == .active else { return }
-                    await ScaleEngine.shared.reloadFromHealth()
+                    await ScaleEngine.shared.reloadFromHealth(fromObserver: true)
                 }
             }
         }
@@ -193,28 +271,62 @@ final class ScaleEngine: NSObject {
         if isPaired { armPendingConnection() }
     }
 
-    func reloadFromHealth() async {
-        let (entries, summary) = await health.fetchArchive(profile: profile)
-        weighIns = entries
-        audit = summary
-        if health.isAvailable && !entries.isEmpty {
-            let refreshed = WeighInGuard.baselinePoints(from: entries)
-            baselineHistory = refreshed
-            health.saveBaselineHistory(refreshed)
-        }
-        if let fitted = summary.fittedBaseline {
-            var updated = profile
-            updated.learnedBaseline = fitted
-            // First time we discover a high-confidence multi-year history curve (R² >= 0.95), adopt it cleanly with 0 offset.
-            if profile.learnedBaseline == nil && fitted.rSquared >= 0.95 {
-                updated.formula = .learned
-                updated.bodyFatOffsetPercent = 0.0
-                updated.hasCalibratedBaseline = true
-            }
-            if updated != profile {
-                updateProfile(updated)
+    func reloadFromHealth(fromObserver: Bool = false) async {
+        if fromObserver {
+            if isReloadingHealth { return }
+            if let last = lastHealthReloadCompletedAt, last.duration(to: .now) < .seconds(2.5) {
+                return
             }
         }
+        if isReloadingHealth {
+            needsFollowUpReload = true
+            return
+        }
+
+        isReloadingHealth = true
+        defer {
+            isReloadingHealth = false
+            lastHealthReloadCompletedAt = .now
+        }
+
+        repeat {
+            needsFollowUpReload = false
+            let currentProfile = profile
+            let repo = health
+            let (entries, summary, analyses, monthIdx) = await Task.detached(priority: .userInitiated) {
+                let (entries, summary) = await repo.fetchArchive(profile: currentProfile)
+                let analyses = MetricTrendEngine.analyzeAll(entries)
+                let monthIdx = Self.computeMonthIndex(for: entries)
+                return (entries, summary, analyses, monthIdx)
+            }.value
+
+            applyArchiveSnapshot(
+                entries: entries,
+                summary: summary,
+                analyses: analyses,
+                monthKeys: monthIdx.keys,
+                monthLabels: monthIdx.labels
+            )
+
+            if health.isAvailable && !entries.isEmpty {
+                let refreshed = WeighInGuard.baselinePoints(from: entries)
+                baselineHistory = refreshed
+                health.saveBaselineHistory(refreshed)
+            }
+            if let fitted = summary.fittedBaseline {
+                var updated = profile
+                updated.learnedBaseline = fitted
+                // First time we discover a high-confidence multi-year history curve (R² >= 0.95), adopt it cleanly with 0 offset.
+                if profile.learnedBaseline == nil && fitted.rSquared >= 0.95 {
+                    updated.formula = .learned
+                    updated.bodyFatOffsetPercent = 0.0
+                    updated.hasCalibratedBaseline = true
+                }
+                if updated != profile {
+                    updateProfile(updated)
+                }
+            }
+        } while needsFollowUpReload
     }
 
     func attachWaist(_ waistCm: Double, to weighIn: HealthWeighIn, updateTareBodyFat: Bool = false) async -> Bool {
@@ -897,9 +1009,9 @@ extension ScaleEngine: CBPeripheralDelegate {
 
 #if DEBUG
 extension ScaleEngine {
-    /// Strictly in-memory synthetic dataset used only when launched with `--ui-preview-fixture` for Simulator QA.
+    /// Strictly in-memory synthetic dataset used only when launched with `--ui-preview-fixture` or `--ui-preview-850` for Simulator QA.
     /// Never writes to HealthKit or UserDefaults, and never runs on normal app launches.
-    func loadDebugPreviewFixture() {
+    func loadDebugPreviewFixture(count: Int = 95) {
         let cal = Calendar.current
         let now = Date()
         let offsets: [Double] = [
@@ -908,15 +1020,17 @@ extension ScaleEngine {
             0.60, 0.95, 1.15, 1.25, 1.00, 1.30, 1.20, 1.45, 1.35, 1.60
         ]
         var synthetic: [HealthWeighIn] = []
-        for day in 0..<95 {
+        synthetic.reserveCapacity(count)
+        let tareCount = min(25, count)
+        for day in 0..<count {
             guard let date = cal.date(byAdding: .day, value: -day, to: now) else { continue }
-            let drift = Double(day) * 0.028
+            let drift = min(Double(day) * 0.024, 11.5)
             let wave = day < offsets.count ? offsets[day] : (sin(Double(day) * 0.55) * 0.45 + 0.55)
             let weight = 77.9 + drift * 0.6 + (day == 0 ? 0.0 : wave * 0.55)
-            let fat = 15.2 + Double(day) * 0.014 + (day % 3 == 0 ? 0.15 : -0.1)
+            let fat = 15.2 + min(Double(day) * 0.012, 6.5) + (day % 3 == 0 ? 0.15 : -0.1)
             let lean = weight * (1.0 - fat / 100.0)
             let bmi = weight / (1.78 * 1.78)
-            let waist: Double? = (day % 7 == 0) ? (81.4 + Double(day) * 0.025) : nil
+            let waist: Double? = (day % 7 == 0) ? (81.4 + min(Double(day) * 0.02, 10.0)) : nil
             synthetic.append(HealthWeighIn(
                 id: UUID(),
                 date: date,
@@ -925,14 +1039,39 @@ extension ScaleEngine {
                 bmi: (bmi * 10).rounded() / 10,
                 leanMassKg: (lean * 10).rounded() / 10,
                 waistCm: waist.map { ($0 * 10).rounded() / 10 },
-                sourceName: day < 25 ? "Tare" : "Apple Health",
-                isOwnedByTare: day < 25,
+                sourceName: day < tareCount ? "Tare" : "Apple Health",
+                isOwnedByTare: day < tareCount,
                 capturedInBackground: day % 2 == 0,
                 ownedSampleUUIDs: [],
                 externalUUID: nil
             ))
         }
-        weighIns = synthetic
+        let earliest = synthetic.last?.date ?? now
+        let latest = synthetic.first?.date ?? now
+        let waistTotal = synthetic.reduce(0) { $0 + ($1.waistCm != nil ? 1 : 0) }
+        let tareWaist = synthetic.prefix(tareCount).reduce(0) { $0 + ($1.waistCm != nil ? 1 : 0) }
+        let summary = HealthArchiveAudit(
+            totalWeighIns: synthetic.count,
+            totalWaistRecords: waistTotal,
+            earliestDate: earliest,
+            latestDate: latest,
+            sources: [
+                HealthSourceStats(name: "Tare", weightCount: tareCount, fatCount: tareCount, waistCount: tareWaist, earliestDate: earliest, latestDate: latest),
+                HealthSourceStats(name: "Apple Health", weightCount: count - tareCount, fatCount: count - tareCount, waistCount: waistTotal - tareWaist, earliestDate: earliest, latestDate: latest)
+            ],
+            latestExternalFat: nil,
+            fittedBaseline: nil
+        )
+        let analyses = MetricTrendEngine.analyzeAll(synthetic)
+        let monthIdx = Self.computeMonthIndex(for: synthetic)
+        applyArchiveSnapshot(
+            entries: synthetic,
+            summary: summary,
+            analyses: analyses,
+            monthKeys: monthIdx.keys,
+            monthLabels: monthIdx.labels
+        )
+
         baselineHistory = WeighInGuard.baselinePoints(from: synthetic)
         let band = WeighInGuard.acceptedBand(baselineHistory: baselineHistory, referenceDate: now, settings: guardSettings)
         let baseKg = band?.baselineKg ?? 78.2
@@ -965,20 +1104,6 @@ extension ScaleEngine {
             startDate: cal.date(byAdding: .day, value: -45, to: now) ?? now,
             phasePreference: .auto,
             maintenanceBandKg: 1.0
-        )
-        let earliest = synthetic.last?.date ?? now
-        let latest = synthetic.first?.date ?? now
-        audit = HealthArchiveAudit(
-            totalWeighIns: synthetic.count,
-            totalWaistRecords: synthetic.compactMap(\.waistCm).count,
-            earliestDate: earliest,
-            latestDate: latest,
-            sources: [
-                HealthSourceStats(name: "Tare", weightCount: 25, fatCount: 25, waistCount: 4, earliestDate: earliest, latestDate: latest),
-                HealthSourceStats(name: "Apple Health", weightCount: 70, fatCount: 70, waistCount: 10, earliestDate: earliest, latestDate: latest)
-            ],
-            latestExternalFat: nil,
-            fittedBaseline: nil
         )
         previewForcePaired = true
         phase = .armed

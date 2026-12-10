@@ -180,18 +180,8 @@ enum WeightGoalEngine {
             return nil
         }
 
-        let startDay = calendar.startOfDay(for: goal.startDate)
         // Prefer the trend value on/before goal startDate (within 14d), else first point on/after startDate, else latest.
-        let anchorPoint: MetricTrendPoint
-        if let onOrBefore = analysis.dailyPoints.last(where: { $0.date <= startDay }),
-           let gap = calendar.dateComponents([.day], from: onOrBefore.date, to: startDay).day,
-           gap <= 14 {
-            anchorPoint = onOrBefore
-        } else if let onOrAfter = analysis.dailyPoints.first(where: { $0.date >= startDay }) {
-            anchorPoint = onOrAfter
-        } else {
-            anchorPoint = latest
-        }
+        let anchorPoint = analysis.anchorPoint(near: goal.startDate, maxLookbackDays: 14, calendar: calendar) ?? latest
 
         let startWeight = anchorPoint.rollingAverage
         let currentTrend = latest.rollingAverage

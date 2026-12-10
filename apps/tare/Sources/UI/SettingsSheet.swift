@@ -508,7 +508,7 @@ private struct HealthProfileOverridesView: View {
                 LabeledContent("Biological Sex", value: eng.profile.sex == .male ? "Male" : "Female")
 
                 Button {
-                    Task { await eng.bootstrapOnActive() }
+                    Task { await eng.bootstrapOnActive(force: true) }
                 } label: {
                     Label("Refresh from Apple Health", systemImage: "arrow.clockwise")
                 }

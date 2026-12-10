@@ -327,6 +327,38 @@ struct MetricTrendAnalysis: Equatable, Sendable {
     let projected30DayValue: Double?
     let weeklyAverages: [WeeklyMetricAverage]
     let momentum: MetricMomentum?
+    /// DST-exact calendar-day offsets from `dailyPoints[0].date`, enabling O(log N) slicing and O(W) rolling windows with zero inner-loop Calendar allocations.
+    let dayOrdinals: [Int]
+
+    init(
+        metric: ChartMetric,
+        dailyPoints: [MetricTrendPoint],
+        latestPoint: MetricTrendPoint?,
+        latestRawDate: Date?,
+        overallDirection: TrendDirection,
+        periods: [TrendPeriodDelta],
+        projected30DayValue: Double?,
+        weeklyAverages: [WeeklyMetricAverage],
+        momentum: MetricMomentum?,
+        dayOrdinals: [Int]? = nil
+    ) {
+        self.metric = metric
+        self.dailyPoints = dailyPoints
+        self.latestPoint = latestPoint
+        self.latestRawDate = latestRawDate
+        self.overallDirection = overallDirection
+        self.periods = periods
+        self.projected30DayValue = projected30DayValue
+        self.weeklyAverages = weeklyAverages
+        self.momentum = momentum
+        if let dayOrdinals, dayOrdinals.count == dailyPoints.count {
+            self.dayOrdinals = dayOrdinals
+        } else if let origin = dailyPoints.first?.date {
+            self.dayOrdinals = dailyPoints.map { MetricTrendEngine.dayOrdinal(of: $0.date, relativeTo: origin) }
+        } else {
+            self.dayOrdinals = []
+        }
+    }
 
     var sevenDayDelta: TrendPeriodDelta? {
         periods.first { $0.periodDays == 7 }
@@ -373,7 +405,7 @@ struct MetricTrendAnalysis: Equatable, Sendable {
         goalStartDate: Date? = nil,
         calendar: Calendar = .current
     ) -> MetricTrendWindow {
-        guard let first = dailyPoints.first, let latest = dailyPoints.last else {
+        guard let first = dailyPoints.first, let latest = dailyPoints.last, !dayOrdinals.isEmpty else {
             return MetricTrendWindow(
                 range: range,
                 pageOffset: 0,
@@ -390,22 +422,28 @@ struct MetricTrendAnalysis: Equatable, Sendable {
             )
         }
 
+        let origin = first.date
+        let latestOrd = dayOrdinals[dayOrdinals.count - 1]
+
         if range == .goal {
-            let startDay = calendar.startOfDay(for: goalStartDate ?? first.date)
-            let spanDays = max(1, calendar.dateComponents([.day], from: startDay, to: latest.date).day ?? 30)
+            let startDay = calendar.startOfDay(for: goalStartDate ?? origin)
+            let startOrd = MetricTrendEngine.dayOrdinal(of: startDay, relativeTo: origin)
+            let spanDays = max(1, latestOrd - startOrd)
             let smoothDays = range.smoothingDays(forSpanDays: spanDays)
-            let smoothedAll = Self.recomputeRolling(dailyPoints, windowDays: smoothDays, calendar: calendar)
-            let sliced = smoothedAll.filter { $0.date >= startDay && $0.date <= latest.date }
+            let startIdx = MetricTrendEngine.lowerBound(dayOrdinals, target: startOrd)
+            let sliced = startIdx < dailyPoints.count
+                ? smoothedSlice(from: startIdx, through: dailyPoints.count - 1, windowDays: smoothDays)
+                : []
+            let stats = windowSummary(for: sliced, origin: origin)
             let finalPoints: [MetricTrendPoint]
             let isDownsampled: Bool
             if spanDays > 180 && sliced.count > 60 {
-                finalPoints = Self.downsamplePoints(sliced, monthly: spanDays > 540, calendar: calendar)
+                finalPoints = Self.downsamplePoints(sliced, mode: spanDays > 540 ? .monthly : .weekly, calendar: calendar)
                 isDownsampled = true
             } else {
                 finalPoints = sliced
                 isDownsampled = false
             }
-            let stats = windowSummary(for: finalPoints, calendar: calendar)
             return MetricTrendWindow(
                 range: .goal,
                 pageOffset: 0,
@@ -423,13 +461,13 @@ struct MetricTrendAnalysis: Equatable, Sendable {
         }
 
         guard let windowDays = range.windowDays else {
-            let totalSpanDays = max(1, calendar.dateComponents([.day], from: first.date, to: latest.date).day ?? 0)
+            let totalSpanDays = max(1, latestOrd)
             let smoothDays = range.smoothingDays(forSpanDays: totalSpanDays)
-            let smoothedAll = Self.recomputeRolling(dailyPoints, windowDays: smoothDays, calendar: calendar)
+            let smoothedAll = smoothedSlice(from: 0, through: dailyPoints.count - 1, windowDays: smoothDays)
+            let stats = windowSummary(for: smoothedAll, origin: origin)
             if totalSpanDays > 180 && smoothedAll.count > 60 {
                 let useMonthly = totalSpanDays > 540
-                let bucketed = Self.downsamplePoints(smoothedAll, monthly: useMonthly, calendar: calendar)
-                let stats = windowSummary(for: bucketed, calendar: calendar)
+                let bucketed = Self.downsamplePoints(smoothedAll, mode: useMonthly ? .monthly : .weekly, calendar: calendar)
                 return MetricTrendWindow(
                     range: .all,
                     pageOffset: 0,
@@ -445,7 +483,6 @@ struct MetricTrendAnalysis: Equatable, Sendable {
                     isDownsampled: true
                 )
             }
-            let stats = windowSummary(for: smoothedAll, calendar: calendar)
             return MetricTrendWindow(
                 range: .all,
                 pageOffset: 0,
@@ -468,26 +505,49 @@ struct MetricTrendAnalysis: Equatable, Sendable {
         let rawStart = calendar.date(byAdding: .day, value: -windowDays, to: endDate) ?? endDate
         let startDate = calendar.startOfDay(for: rawStart)
 
-        let smoothDays = range.smoothingDays(forSpanDays: windowDays)
-        let smoothedSeries = smoothDays == 7
-            ? dailyPoints
-            : Self.recomputeRolling(dailyPoints, windowDays: smoothDays, calendar: calendar)
+        let endOrd = latestOrd - safeOffset * windowDays
+        let startOrd = endOrd - windowDays
+        let startIdx = MetricTrendEngine.lowerBound(dayOrdinals, target: startOrd)
+        let endIdx = MetricTrendEngine.upperBound(dayOrdinals, target: endOrd) - 1
 
-        let sliced = smoothedSeries.filter { $0.date >= startDate && $0.date <= endDate }
-        let stats = windowSummary(for: sliced, calendar: calendar)
+        let smoothDays = range.smoothingDays(forSpanDays: windowDays)
+        let sliced: [MetricTrendPoint]
+        if startIdx <= endIdx && startIdx < dailyPoints.count {
+            sliced = smoothedSlice(from: startIdx, through: endIdx, windowDays: smoothDays)
+        } else {
+            sliced = []
+        }
+
+        let stats = windowSummary(for: sliced, origin: origin)
+
+        // For dense 6M/1Y views (> 90 points), downsample to 3-day (6M) or weekly (1Y) buckets (~50–60 pts)
+        // so Swift Charts lays out and scrubs at 120 Hz while windowDelta/direction stay exact from daily endpoints.
+        let finalPoints: [MetricTrendPoint]
+        let isDownsampled: Bool
+        if range == .oneYear && sliced.count > 90 {
+            finalPoints = Self.downsamplePoints(sliced, mode: .weekly, calendar: calendar)
+            isDownsampled = true
+        } else if range == .sixMonths && sliced.count > 75 {
+            finalPoints = Self.downsamplePoints(sliced, mode: .threeDay, calendar: calendar)
+            isDownsampled = true
+        } else {
+            finalPoints = sliced
+            isDownsampled = false
+        }
+
         return MetricTrendWindow(
             range: range,
             pageOffset: safeOffset,
             startDate: startDate,
             endDate: endDate,
             smoothingDays: smoothDays,
-            points: sliced,
+            points: finalPoints,
             windowDelta: stats.delta,
             windowDirection: stats.direction,
             windowRatePerWeek: stats.ratePerWeek,
-            canPageBackward: first.date < startDate,
+            canPageBackward: 0 < startOrd,
             canPageForward: safeOffset > 0,
-            isDownsampled: false
+            isDownsampled: isDownsampled
         )
     }
 
@@ -498,42 +558,77 @@ struct MetricTrendAnalysis: Equatable, Sendable {
         return TrendDirection.classify(delta: last.rollingAverage - first.rollingAverage, deadband: metric.noiseDeadband)
     }
 
+    /// O(log N) lookup of the nearest trend point to `date`: prefers on/before within `maxLookbackDays`,
+    /// else first point on/after `date`, else `latestPoint`.
+    func anchorPoint(
+        near date: Date,
+        maxLookbackDays: Int = 14,
+        calendar: Calendar = .current
+    ) -> MetricTrendPoint? {
+        guard let origin = dailyPoints.first?.date, let latest = dailyPoints.last, !dayOrdinals.isEmpty else {
+            return nil
+        }
+        let targetDay = calendar.startOfDay(for: date)
+        let targetOrd = MetricTrendEngine.dayOrdinal(of: targetDay, relativeTo: origin)
+
+        let onOrBeforeIdx = MetricTrendEngine.upperBound(dayOrdinals, target: targetOrd) - 1
+        if onOrBeforeIdx >= 0, (targetOrd - dayOrdinals[onOrBeforeIdx]) <= maxLookbackDays {
+            return dailyPoints[onOrBeforeIdx]
+        }
+        let onOrAfterIdx = MetricTrendEngine.lowerBound(dayOrdinals, target: targetOrd)
+        if onOrAfterIdx < dailyPoints.count {
+            return dailyPoints[onOrAfterIdx]
+        }
+        return latest
+    }
+
     private func windowSummary(
         for points: [MetricTrendPoint],
-        calendar: Calendar
+        origin: Date
     ) -> (delta: Double?, direction: TrendDirection, ratePerWeek: Double?) {
         guard let first = points.first, let last = points.last, first.date < last.date else {
             return (nil, .steady, nil)
         }
         let delta = last.rollingAverage - first.rollingAverage
         let dir = TrendDirection.classify(delta: delta, deadband: metric.noiseDeadband)
-        let spanDays = max(1, calendar.dateComponents([.day], from: first.date, to: last.date).day ?? 1)
+        let firstOrd = MetricTrendEngine.dayOrdinal(of: first.date, relativeTo: origin)
+        let lastOrd = MetricTrendEngine.dayOrdinal(of: last.date, relativeTo: origin)
+        let spanDays = max(1, lastOrd - firstOrd)
         let ratePerWeek = spanDays >= 3 ? (delta / Double(spanDays)) * 7.0 : nil
         return (delta, dir, ratePerWeek)
     }
 
-    private static func recomputeRolling(
-        _ points: [MetricTrendPoint],
-        windowDays: Int,
-        calendar: Calendar
+    /// O(W) sliding-window rolling average strictly over `sliceStart...sliceEnd` using integer `dayOrdinals`.
+    private func smoothedSlice(
+        from sliceStart: Int,
+        through sliceEnd: Int,
+        windowDays: Int
     ) -> [MetricTrendPoint] {
-        guard windowDays > 1, !points.isEmpty else { return points }
+        guard sliceStart <= sliceEnd, sliceStart >= 0, sliceEnd < dailyPoints.count else { return [] }
+        if windowDays == 7 {
+            return Array(dailyPoints[sliceStart...sliceEnd])
+        }
+        let lookback = max(0, windowDays - 1)
+        let firstNeededLeft = MetricTrendEngine.lowerBound(dayOrdinals, target: dayOrdinals[sliceStart] - lookback)
+
+        var left = firstNeededLeft
+        var runningSum = 0.0
+        for idx in firstNeededLeft..<sliceStart {
+            runningSum += dailyPoints[idx].rawValue
+        }
+
         var result: [MetricTrendPoint] = []
-        result.reserveCapacity(points.count)
-        let lookback = -(windowDays - 1)
-        var left = 0
-        for right in 0..<points.count {
-            let current = points[right]
-            let rawStart = calendar.date(byAdding: .day, value: lookback, to: current.date) ?? current.date
-            let windowStart = calendar.startOfDay(for: rawStart)
-            while left < right && points[left].date < windowStart {
+        result.reserveCapacity(sliceEnd - sliceStart + 1)
+
+        for right in sliceStart...sliceEnd {
+            let current = dailyPoints[right]
+            runningSum += current.rawValue
+            let minOrd = dayOrdinals[right] - lookback
+            while left < right && dayOrdinals[left] < minOrd {
+                runningSum -= dailyPoints[left].rawValue
                 left += 1
             }
-            var sum = 0.0
-            for idx in left...right {
-                sum += points[idx].rawValue
-            }
-            let rolling = sum / Double(right - left + 1)
+            let rolling = runningSum / Double(right - left + 1)
             result.append(MetricTrendPoint(
                 id: current.id,
                 date: current.date,
@@ -545,42 +640,92 @@ struct MetricTrendAnalysis: Equatable, Sendable {
         return result
     }
 
+    private enum DownsampleMode {
+        case threeDay
+        case weekly
+        case monthly
+    }
+
+    /// Streaming O(W) 3-day, weekly, or monthly bucket downsampler without dictionary sorting overhead.
     private static func downsamplePoints(
         _ points: [MetricTrendPoint],
-        monthly: Bool,
+        mode: DownsampleMode,
         calendar: Calendar
     ) -> [MetricTrendPoint] {
-        var groups: [Date: [MetricTrendPoint]] = [:]
-        for point in points {
-            let bucketKey: Date
-            if monthly {
-                let comps = calendar.dateComponents([.year, .month], from: point.date)
-                bucketKey = calendar.date(from: comps) ?? point.date
-            } else {
-                let comps = calendar.dateComponents([.yearForWeekOfYear, .weekOfYear], from: point.date)
-                bucketKey = calendar.date(from: comps) ?? point.date
+        guard let first = points.first else { return [] }
+
+        var buckets: [(keyDate: Date, startIndex: Int, endIndex: Int)] = []
+        buckets.reserveCapacity(mode == .monthly ? 36 : 64)
+
+        switch mode {
+        case .monthly:
+            var currentKey = -1
+            for (idx, pt) in points.enumerated() {
+                let comps = calendar.dateComponents([.year, .month], from: pt.date)
+                let key = (comps.year ?? 0) * 12 + (comps.month ?? 0)
+                if key == currentKey, !buckets.isEmpty {
+                    buckets[buckets.count - 1].endIndex = idx
+                } else {
+                    currentKey = key
+                    buckets.append((pt.date, idx, idx))
+                }
             }
-            groups[bucketKey, default: []].append(point)
+        case .weekly:
+            let anchorWeekStart = calendar.dateInterval(of: .weekOfYear, for: first.date)
+                .map { calendar.startOfDay(for: $0.start) } ?? first.date
+            let startOffset = MetricTrendEngine.dayOrdinal(of: first.date, relativeTo: anchorWeekStart)
+            var currentWeek = -1
+            for (idx, pt) in points.enumerated() {
+                let ord = MetricTrendEngine.dayOrdinal(of: pt.date, relativeTo: first.date)
+                let week = (ord + startOffset) / 7
+                if week == currentWeek, !buckets.isEmpty {
+                    buckets[buckets.count - 1].endIndex = idx
+                } else {
+                    currentWeek = week
+                    buckets.append((pt.date, idx, idx))
+                }
+            }
+        case .threeDay:
+            var currentBucket = -1
+            for (idx, pt) in points.enumerated() {
+                let ord = MetricTrendEngine.dayOrdinal(of: pt.date, relativeTo: first.date)
+                let b = ord / 3
+                if b == currentBucket, !buckets.isEmpty {
+                    buckets[buckets.count - 1].endIndex = idx
+                } else {
+                    currentBucket = b
+                    buckets.append((pt.date, idx, idx))
+                }
+            }
         }
 
-        let sortedKeys = groups.keys.sorted()
-        return sortedKeys.enumerated().compactMap { index, key in
-            guard let items = groups[key], !items.isEmpty else { return nil }
-            let count = Double(items.count)
-            let avgRaw = items.map(\.rawValue).reduce(0, +) / count
-            let avgRolling = items.map(\.rollingAverage).reduce(0, +) / count
-            let totalSamples = items.map(\.sampleCount).reduce(0, +)
-            let displayDate = (index == sortedKeys.count - 1)
-                ? items[items.count - 1].date
-                : items[items.count / 2].date
-            return MetricTrendPoint(
-                id: key,
+        var result: [MetricTrendPoint] = []
+        result.reserveCapacity(buckets.count)
+        let lastBucketIdx = buckets.count - 1
+        for (bIdx, bucket) in buckets.enumerated() {
+            let count = bucket.endIndex - bucket.startIndex + 1
+            var sumRaw = 0.0
+            var sumRolling = 0.0
+            var totalSamples = 0
+            for i in bucket.startIndex...bucket.endIndex {
+                let pt = points[i]
+                sumRaw += pt.rawValue
+                sumRolling += pt.rollingAverage
+                totalSamples += pt.sampleCount
+            }
+            let denom = Double(count)
+            let displayDate = (bIdx == lastBucketIdx)
+                ? points[bucket.endIndex].date
+                : points[bucket.startIndex + count / 2].date
+            result.append(MetricTrendPoint(
+                id: bucket.keyDate,
                 date: displayDate,
-                rawValue: avgRaw,
-                rollingAverage: avgRolling,
+                rawValue: sumRaw / denom,
+                rollingAverage: sumRolling / denom,
                 sampleCount: totalSamples
-            )
+            ))
         }
+        return result
     }
 }
 
@@ -588,18 +733,92 @@ enum MetricTrendEngine {
     static let standardPeriods = [3, 7, 14, 30, 90]
     static let maxWeeklyAveragesCount = 12
 
+    /// Exact integer calendar-day offset between two local start-of-day dates (DST-invariant for shifts < ±12h).
+    @inline(__always)
+    static func dayOrdinal(of dayStart: Date, relativeTo origin: Date) -> Int {
+        Int((dayStart.timeIntervalSince(origin) / 86_400.0).rounded())
+    }
+
+    /// First index in sorted ascending `values` with `values[idx] >= target`.
+    @inline(__always)
+    static func lowerBound(_ values: [Int], target: Int) -> Int {
+        var lo = 0
+        var hi = values.count
+        while lo < hi {
+            let mid = (lo + hi) >> 1
+            if values[mid] < target {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo
+    }
+
+    /// First index in sorted ascending `values` with `values[idx] > target`.
+    @inline(__always)
+    static func upperBound(_ values: [Int], target: Int) -> Int {
+        var lo = 0
+        var hi = values.count
+        while lo < hi {
+            let mid = (lo + hi) >> 1
+            if values[mid] <= target {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo
+    }
+
+    /// Pre-computes all 5 metric analyses in one pass sharing `calendar.startOfDay` work across metrics.
+    static func analyzeAll(
+        _ weighIns: [HealthWeighIn],
+        calendar: Calendar = .current
+    ) -> [ChartMetric: MetricTrendAnalysis] {
+        var precomputedDays: [Date] = []
+        precomputedDays.reserveCapacity(weighIns.count)
+        for entry in weighIns {
+            precomputedDays.append(calendar.startOfDay(for: entry.date))
+        }
+
+        var result: [ChartMetric: MetricTrendAnalysis] = [:]
+        result.reserveCapacity(ChartMetric.allCases.count)
+        for metric in ChartMetric.allCases {
+            result[metric] = analyze(weighIns, metric: metric, calendar: calendar, precomputedDays: precomputedDays)
+        }
+        return result
+    }
+
     static func analyze(
         _ weighIns: [HealthWeighIn],
         metric: ChartMetric,
         calendar: Calendar = .current
     ) -> MetricTrendAnalysis {
-        var groupedValues: [Date: [Double]] = [:]
+        analyze(weighIns, metric: metric, calendar: calendar, precomputedDays: nil)
+    }
+
+    private static func analyze(
+        _ weighIns: [HealthWeighIn],
+        metric: ChartMetric,
+        calendar: Calendar,
+        precomputedDays: [Date]?
+    ) -> MetricTrendAnalysis {
+        var groupedSums: [Date: (sum: Double, count: Int)] = [:]
+        groupedSums.reserveCapacity(weighIns.count)
         var latestRawDate: Date?
 
-        for entry in weighIns {
+        for idx in 0..<weighIns.count {
+            let entry = weighIns[idx]
             guard let value = metric.value(from: entry), value.isFinite else { continue }
-            let day = calendar.startOfDay(for: entry.date)
-            groupedValues[day, default: []].append(value)
+            let day = precomputedDays?[idx] ?? calendar.startOfDay(for: entry.date)
+            if var acc = groupedSums[day] {
+                acc.sum += value
+                acc.count += 1
+                groupedSums[day] = acc
+            } else {
+                groupedSums[day] = (value, 1)
+            }
             if let existingLatest = latestRawDate {
                 if entry.date > existingLatest { latestRawDate = entry.date }
             } else {
@@ -607,8 +826,8 @@ enum MetricTrendEngine {
             }
         }
 
-        let sortedDays = groupedValues.keys.sorted()
-        guard !sortedDays.isEmpty else {
+        let sortedDays = groupedSums.keys.sorted()
+        guard let origin = sortedDays.first else {
             let emptyPeriods = standardPeriods.map {
                 TrendPeriodDelta(
                     periodDays: $0,
@@ -630,55 +849,53 @@ enum MetricTrendEngine {
                 periods: emptyPeriods,
                 projected30DayValue: nil,
                 weeklyAverages: [],
-                momentum: nil
+                momentum: nil,
+                dayOrdinals: []
             )
         }
 
-        // Daily averages first so multiple readings on the same day carry equal daily weight.
-        let dailyAggregates: [(day: Date, average: Double, count: Int)] = sortedDays.compactMap { day in
-            guard let values = groupedValues[day], !values.isEmpty else { return nil }
-            let mean = values.reduce(0, +) / Double(values.count)
-            return (day, mean, values.count)
-        }
-
-        // Exact 7-day inclusive trailing window [d - 6 days, d] via O(N) sliding window (<= 7 items summed directly).
+        let count = sortedDays.count
+        var dayOrdinals: [Int] = []
+        dayOrdinals.reserveCapacity(count)
         var dailyPoints: [MetricTrendPoint] = []
-        dailyPoints.reserveCapacity(dailyAggregates.count)
+        dailyPoints.reserveCapacity(count)
+
+        // Exact 7-day inclusive trailing window [ord - 6, ord] via O(N) sliding sum + integer day ordinals.
         var left = 0
-        for right in 0..<dailyAggregates.count {
-            let current = dailyAggregates[right]
-            let rawWindowStart = calendar.date(byAdding: .day, value: -6, to: current.day) ?? current.day
-            let windowStart = calendar.startOfDay(for: rawWindowStart)
-            while left < right && dailyAggregates[left].day < windowStart {
+        var windowSum = 0.0
+        for right in 0..<count {
+            let day = sortedDays[right]
+            let agg = groupedSums[day]!
+            let avg = agg.sum / Double(agg.count)
+            let ord = dayOrdinal(of: day, relativeTo: origin)
+            dayOrdinals.append(ord)
+
+            windowSum += avg
+            let minOrd = ord - 6
+            while left < right && dayOrdinals[left] < minOrd {
+                windowSum -= dailyPoints[left].rawValue
                 left += 1
             }
-            var sum = 0.0
-            for idx in left...right {
-                sum += dailyAggregates[idx].average
-            }
-            let rolling = sum / Double(right - left + 1)
+            let rolling = windowSum / Double(right - left + 1)
             dailyPoints.append(MetricTrendPoint(
-                id: current.day,
-                date: current.day,
-                rawValue: current.average,
+                id: day,
+                date: day,
+                rawValue: avg,
                 rollingAverage: rolling,
-                sampleCount: current.count
+                sampleCount: agg.count
             ))
         }
 
-        let latest = dailyPoints[dailyPoints.count - 1]
-        let earliest = dailyPoints[0]
-        let totalSpanDays = max(0, calendar.dateComponents([.day], from: earliest.date, to: latest.date).day ?? 0)
+        let latest = dailyPoints[count - 1]
+        let totalSpanDays = max(0, dayOrdinals[count - 1])
 
         let periods: [TrendPeriodDelta] = standardPeriods.map { periodDays in
             computePeriodDelta(
                 periodDays: periodDays,
                 dailyPoints: dailyPoints,
+                dayOrdinals: dayOrdinals,
                 latest: latest,
-                earliest: earliest,
-                totalSpanDays: totalSpanDays,
-                metric: metric,
-                calendar: calendar
+                metric: metric
             )
         }
 
@@ -698,15 +915,15 @@ enum MetricTrendEngine {
 
         let weeklyAverages = computeWeeklyAverages(
             dailyPoints: dailyPoints,
-            latestDate: latest.date,
+            dayOrdinals: dayOrdinals,
             calendar: calendar
         )
 
         let momentum = computeMomentum(
             dailyPoints: dailyPoints,
+            dayOrdinals: dayOrdinals,
             latest: latest,
-            metric: metric,
-            calendar: calendar
+            metric: metric
         )
 
         return MetricTrendAnalysis(
@@ -718,98 +935,121 @@ enum MetricTrendEngine {
             periods: periods,
             projected30DayValue: projected30Day,
             weeklyAverages: weeklyAverages,
-            momentum: momentum
+            momentum: momentum,
+            dayOrdinals: dayOrdinals
         )
     }
 
-    // MARK: - Weekly Averages (Locale Calendar Weeks)
+    // MARK: - Weekly Averages (Locale Calendar Weeks, Single-Pass O(N))
 
     private static func computeWeeklyAverages(
         dailyPoints: [MetricTrendPoint],
-        latestDate: Date,
+        dayOrdinals: [Int],
         calendar: Calendar
     ) -> [WeeklyMetricAverage] {
-        guard !dailyPoints.isEmpty else { return [] }
-
-        var buckets: [Date: (end: Date, values: [Double])] = [:]
-        for point in dailyPoints {
-            guard let interval = calendar.dateInterval(of: .weekOfYear, for: point.date) else { continue }
-            let weekStart = calendar.startOfDay(for: interval.start)
-            let weekEnd = calendar.date(byAdding: .day, value: 6, to: weekStart) ?? interval.end
-            var bucket = buckets[weekStart] ?? (end: weekEnd, values: [])
-            bucket.values.append(point.rawValue)
-            buckets[weekStart] = bucket
+        guard let first = dailyPoints.first,
+              let firstInterval = calendar.dateInterval(of: .weekOfYear, for: first.date) else {
+            return []
         }
 
-        let currentWeekStart = calendar.dateInterval(of: .weekOfYear, for: latestDate)
-            .map { calendar.startOfDay(for: $0.start) }
+        let anchorWeekStart = calendar.startOfDay(for: firstInterval.start)
+        let startOffsetInWeek = dayOrdinal(of: first.date, relativeTo: anchorWeekStart)
+        let latestWeekIndex = (dayOrdinals[dayOrdinals.count - 1] + startOffsetInWeek) / 7
 
-        let ascendingWeeks = buckets.keys.sorted()
-        var chronological: [WeeklyMetricAverage] = []
-        chronological.reserveCapacity(ascendingWeeks.count)
+        // Because dayOrdinals is strictly ascending, weekIdx is monotonically non-decreasing: aggregate inline without hashing or sorting.
+        var buckets: [(weekIdx: Int, sum: Double, count: Int)] = []
+        buckets.reserveCapacity(min(dailyPoints.count, 160))
 
-        var previousMean: Double?
-        for weekStart in ascendingWeeks {
-            guard let bucket = buckets[weekStart], !bucket.values.isEmpty else { continue }
-            let mean = bucket.values.reduce(0, +) / Double(bucket.values.count)
-            let delta = previousMean.map { mean - $0 }
-            let pctDelta = previousMean.flatMap { $0 > 1e-6 ? ((mean - $0) / $0) * 100.0 : nil }
-            chronological.append(WeeklyMetricAverage(
+        for i in 0..<dailyPoints.count {
+            let weekIdx = (dayOrdinals[i] + startOffsetInWeek) / 7
+            let val = dailyPoints[i].rawValue
+            if !buckets.isEmpty && buckets[buckets.count - 1].weekIdx == weekIdx {
+                buckets[buckets.count - 1].sum += val
+                buckets[buckets.count - 1].count += 1
+            } else {
+                buckets.append((weekIdx, val, 1))
+            }
+        }
+
+        // Only resolve Calendar dates for the displayed trailing <= 12 weeks.
+        let endIdx = buckets.count - 1
+        let startIdx = max(0, buckets.count - maxWeeklyAveragesCount)
+        var result: [WeeklyMetricAverage] = []
+        result.reserveCapacity(endIdx - startIdx + 1)
+
+        for bIdx in stride(from: endIdx, through: startIdx, by: -1) {
+            let b = buckets[bIdx]
+            let mean = b.sum / Double(b.count)
+            let prevMean: Double? = bIdx > 0 ? (buckets[bIdx - 1].sum / Double(buckets[bIdx - 1].count)) : nil
+            let delta = prevMean.map { mean - $0 }
+            let pctDelta = prevMean.flatMap { $0 > 1e-6 ? ((mean - $0) / $0) * 100.0 : nil }
+
+            let weekStart = calendar.startOfDay(
+                for: calendar.date(byAdding: .day, value: b.weekIdx * 7, to: anchorWeekStart) ?? anchorWeekStart
+            )
+            let weekEnd = calendar.date(byAdding: .day, value: 6, to: weekStart) ?? weekStart
+
+            result.append(WeeklyMetricAverage(
                 weekStart: weekStart,
-                weekEnd: bucket.end,
+                weekEnd: weekEnd,
                 meanValue: mean,
-                dayCount: bucket.values.count,
-                isCurrentWeek: weekStart == currentWeekStart,
+                dayCount: b.count,
+                isCurrentWeek: b.weekIdx == latestWeekIndex,
                 deltaFromPreviousWeek: delta,
                 percentDeltaFromPreviousWeek: pctDelta
             ))
-            previousMean = mean
         }
 
-        return Array(chronological.reversed().prefix(maxWeeklyAveragesCount))
+        return result
     }
 
     // MARK: - Dieting Momentum (21–28d Smoothed Trend OLS Rate + Acceleration / Plateau)
 
     private static func computeMomentum(
         dailyPoints: [MetricTrendPoint],
+        dayOrdinals: [Int],
         latest: MetricTrendPoint,
-        metric: ChartMetric,
-        calendar: Calendar
+        metric: ChartMetric
     ) -> MetricMomentum? {
-        guard dailyPoints.count >= 4 else { return nil }
+        let count = dailyPoints.count
+        guard count >= 4 else { return nil }
+
+        let latestOrd = dayOrdinals[count - 1]
+        let lastIdx = count - 1
 
         // Prefer 21-day window of 7d-smoothed trend points (or 28d when sparse) so short-term water/glycogen
         // swings never fabricate extreme rates; allow 14d only for brand-new histories (< 14d total span).
-        let cutoff21 = calendar.startOfDay(for: calendar.date(byAdding: .day, value: -21, to: latest.date) ?? latest.date)
-        let recent21 = dailyPoints.filter { $0.date >= cutoff21 && $0.date <= latest.date }
-        let span21 = recent21.first.flatMap { calendar.dateComponents([.day], from: $0.date, to: latest.date).day } ?? 0
+        let idx21 = lowerBound(dayOrdinals, target: latestOrd - 21)
+        let count21 = count - idx21
+        let span21 = idx21 < count ? (latestOrd - dayOrdinals[idx21]) : 0
 
-        let cutoff28 = calendar.startOfDay(for: calendar.date(byAdding: .day, value: -28, to: latest.date) ?? latest.date)
-        let recent28 = dailyPoints.filter { $0.date >= cutoff28 && $0.date <= latest.date }
-        let span28 = recent28.first.flatMap { calendar.dateComponents([.day], from: $0.date, to: latest.date).day } ?? 0
+        let idx28 = lowerBound(dayOrdinals, target: latestOrd - 28)
+        let count28 = count - idx28
+        let span28 = idx28 < count ? (latestOrd - dayOrdinals[idx28]) : 0
 
-        let activeWindow: [MetricTrendPoint]
-        let priorAnchorCutoff: Date
-        if recent21.count >= 6 && span21 >= 14 {
-            activeWindow = recent21
-            priorAnchorCutoff = cutoff21
-        } else if recent28.count >= 4 && span28 >= 14 {
-            activeWindow = recent28
-            priorAnchorCutoff = cutoff28
+        let activeStartIdx: Int
+        let priorAnchorOrd: Int
+        if count21 >= 6 && span21 >= 14 {
+            activeStartIdx = idx21
+            priorAnchorOrd = latestOrd - 21
+        } else if count28 >= 4 && span28 >= 14 {
+            activeStartIdx = idx28
+            priorAnchorOrd = latestOrd - 28
         } else {
-            let cutoff14 = calendar.startOfDay(for: calendar.date(byAdding: .day, value: -14, to: latest.date) ?? latest.date)
-            activeWindow = dailyPoints.filter { $0.date >= cutoff14 && $0.date <= latest.date }
-            priorAnchorCutoff = cutoff14
+            activeStartIdx = lowerBound(dayOrdinals, target: latestOrd - 14)
+            priorAnchorOrd = latestOrd - 14
         }
 
-        guard activeWindow.count >= 4,
-              let firstDay = activeWindow.first?.date,
-              let lastDay = activeWindow.last?.date else {
-            return nil
-        }
-        let spanDays = calendar.dateComponents([.day], from: firstDay, to: lastDay).day ?? 0
-        guard spanDays >= 6, let slopePerDay = olsTrendSlopePerDay(points: activeWindow) else {
+        let activeCount = count - activeStartIdx
+        guard activeCount >= 4 else { return nil }
+        let spanDays = latestOrd - dayOrdinals[activeStartIdx]
+        guard spanDays >= 6,
+              let slopePerDay = olsTrendSlopePerDay(
+                points: dailyPoints,
+                dayOrdinals: dayOrdinals,
+                startIdx: activeStartIdx,
+                endIdx: lastIdx
+              ) else {
             return nil
         }
 
@@ -819,14 +1059,18 @@ enum MetricTrendEngine {
             : nil
 
         // Prior 28-day smoothed trend window preceding activeWindow for acceleration / slowing / plateau detection.
-        let priorStart = calendar.startOfDay(for: calendar.date(byAdding: .day, value: -28, to: priorAnchorCutoff) ?? priorAnchorCutoff)
-        let priorWindow = dailyPoints.filter { $0.date >= priorStart && $0.date <= priorAnchorCutoff }
+        let priorStartIdx = lowerBound(dayOrdinals, target: priorAnchorOrd - 28)
+        let priorEndIdx = upperBound(dayOrdinals, target: priorAnchorOrd) - 1
         let priorRatePerWeek: Double?
-        if priorWindow.count >= 4,
-           let pFirst = priorWindow.first?.date,
-           let pLast = priorWindow.last?.date,
-           (calendar.dateComponents([.day], from: pFirst, to: pLast).day ?? 0) >= 10,
-           let priorSlope = olsTrendSlopePerDay(points: priorWindow) {
+        if priorEndIdx >= priorStartIdx,
+           (priorEndIdx - priorStartIdx + 1) >= 4,
+           (dayOrdinals[priorEndIdx] - dayOrdinals[priorStartIdx]) >= 10,
+           let priorSlope = olsTrendSlopePerDay(
+            points: dailyPoints,
+            dayOrdinals: dayOrdinals,
+            startIdx: priorStartIdx,
+            endIdx: priorEndIdx
+           ) {
             priorRatePerWeek = priorSlope * 7.0
         } else {
             priorRatePerWeek = nil
@@ -845,24 +1089,36 @@ enum MetricTrendEngine {
             priorRatePerWeek: priorRatePerWeek,
             state: state,
             spanDays: spanDays,
-            sampleDays: activeWindow.count
+            sampleDays: activeCount
         )
     }
 
-    private static func olsTrendSlopePerDay(points: [MetricTrendPoint]) -> Double? {
-        guard points.count >= 2, let origin = points.first?.date else { return nil }
-        let xs = points.map { $0.date.timeIntervalSince(origin) / 86_400.0 }
-        let ys = points.map(\.rollingAverage)
-        let n = Double(points.count)
-        let meanX = xs.reduce(0, +) / n
-        let meanY = ys.reduce(0, +) / n
+    private static func olsTrendSlopePerDay(
+        points: [MetricTrendPoint],
+        dayOrdinals: [Int],
+        startIdx: Int,
+        endIdx: Int
+    ) -> Double? {
+        let count = endIdx - startIdx + 1
+        guard count >= 2 else { return nil }
+        let baseOrd = dayOrdinals[startIdx]
+        let n = Double(count)
+
+        var sumX = 0.0
+        var sumY = 0.0
+        for i in startIdx...endIdx {
+            sumX += Double(dayOrdinals[i] - baseOrd)
+            sumY += points[i].rollingAverage
+        }
+        let meanX = sumX / n
+        let meanY = sumY / n
 
         var sxx = 0.0
         var sxy = 0.0
-        for i in 0..<points.count {
-            let dx = xs[i] - meanX
+        for i in startIdx...endIdx {
+            let dx = Double(dayOrdinals[i] - baseOrd) - meanX
             sxx += dx * dx
-            sxy += dx * (ys[i] - meanY)
+            sxy += dx * (points[i].rollingAverage - meanY)
         }
         guard sxx > 1e-6 else { return nil }
         return sxy / sxx
@@ -912,14 +1168,13 @@ enum MetricTrendEngine {
     private static func computePeriodDelta(
         periodDays: Int,
         dailyPoints: [MetricTrendPoint],
+        dayOrdinals: [Int],
         latest: MetricTrendPoint,
-        earliest: MetricTrendPoint,
-        totalSpanDays: Int,
-        metric: ChartMetric,
-        calendar: Calendar
+        metric: ChartMetric
     ) -> TrendPeriodDelta {
         let label = "\(periodDays)-day"
-        guard dailyPoints.count >= 2 else {
+        let count = dailyPoints.count
+        guard count >= 2 else {
             return TrendPeriodDelta(
                 periodDays: periodDays,
                 label: label,
@@ -932,26 +1187,30 @@ enum MetricTrendEngine {
             )
         }
 
-        let rawTarget = calendar.date(byAdding: .day, value: -periodDays, to: latest.date) ?? latest.date
-        let targetDate = calendar.startOfDay(for: rawTarget)
+        let latestOrd = dayOrdinals[count - 1]
+        let targetOrd = latestOrd - periodDays
         let maxAnchorAgeDays = max(periodDays * 2, periodDays + 7)
         let minRequiredSpan = max(2, Int(Double(periodDays) * 0.6))
 
-        let anchor: MetricTrendPoint?
-        if let onOrBefore = dailyPoints.last(where: { $0.date <= targetDate }),
-           let age = calendar.dateComponents([.day], from: onOrBefore.date, to: latest.date).day,
-           age <= maxAnchorAgeDays {
-            anchor = onOrBefore
-        } else if let withinRecent = dailyPoints.first(where: { pt in
-            guard let age = calendar.dateComponents([.day], from: pt.date, to: latest.date).day else { return false }
-            return age >= minRequiredSpan && age <= maxAnchorAgeDays
-        }), withinRecent.date < latest.date {
-            anchor = withinRecent
+        let anchorIdx: Int?
+        let onOrBeforeIdx = upperBound(dayOrdinals, target: targetOrd) - 1
+        if onOrBeforeIdx >= 0, (latestOrd - dayOrdinals[onOrBeforeIdx]) <= maxAnchorAgeDays {
+            anchorIdx = onOrBeforeIdx
         } else {
-            anchor = nil
+            let earliestEligibleIdx = lowerBound(dayOrdinals, target: latestOrd - maxAnchorAgeDays)
+            if earliestEligibleIdx < count - 1 {
+                let age = latestOrd - dayOrdinals[earliestEligibleIdx]
+                if age >= minRequiredSpan && age <= maxAnchorAgeDays {
+                    anchorIdx = earliestEligibleIdx
+                } else {
+                    anchorIdx = nil
+                }
+            } else {
+                anchorIdx = nil
+            }
         }
 
-        guard let anchorPoint = anchor, anchorPoint.date < latest.date else {
+        guard let idx = anchorIdx, idx < count - 1 else {
             return TrendPeriodDelta(
                 periodDays: periodDays,
                 label: label,
@@ -964,14 +1223,15 @@ enum MetricTrendEngine {
             )
         }
 
-        let actualSpan = max(1, calendar.dateComponents([.day], from: anchorPoint.date, to: latest.date).day ?? periodDays)
+        let anchorPoint = dailyPoints[idx]
+        let actualSpan = max(1, latestOrd - dayOrdinals[idx])
         let delta = latest.rollingAverage - anchorPoint.rollingAverage
         let direction = TrendDirection.classify(delta: delta, deadband: metric.noiseDeadband)
         let weeklyRate = actualSpan >= 3 ? (delta / Double(actualSpan)) * 7.0 : nil
         let percentDelta = anchorPoint.rollingAverage > 1e-6
             ? (delta / anchorPoint.rollingAverage) * 100.0
             : nil
-        let sparkline = dailyPoints.filter { $0.date >= anchorPoint.date && $0.date <= latest.date }
+        let sparkline = Array(dailyPoints[idx...])
 
         return TrendPeriodDelta(
             periodDays: periodDays,

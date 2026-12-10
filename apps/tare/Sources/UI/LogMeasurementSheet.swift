@@ -21,12 +21,17 @@ struct LogMeasurementSheet: View {
         case fineStep = "0.01 kg"
         var id: String { rawValue }
 
-        var dialScale: VernierDialScale {
+        func dialScale(fineAnchorKg: Double) -> VernierDialScale {
             switch self {
             case .scaleStep:
                 return VernierDialScale(range: 20.0...250.0, step: 0.05, majorStride: 20, halfStride: 10, precision: 2)
             case .fineStep:
-                return VernierDialScale(range: 20.0...250.0, step: 0.01, majorStride: 10, halfStride: 5, precision: 2)
+                // Window 0.01 kg to ±15 kg around the active weight (3,000 steps vs 23,000) for instant scroll-target layout.
+                let anchor = min(max(fineAnchorKg.rounded(), 20.0), 250.0)
+                let lo = max(20.0, anchor - 15.0)
+                let hi = min(250.0, lo + 30.0)
+                let adjustedLo = max(20.0, hi - 30.0)
+                return VernierDialScale(range: adjustedLo...hi, step: 0.01, majorStride: 10, halfStride: 5, precision: 2)
             }
         }
     }
@@ -38,6 +43,7 @@ struct LogMeasurementSheet: View {
 
     @State private var mode: EntryMode
     @State private var weightPrecision: WeightPrecision = .scaleStep
+    @State private var fineAnchorKg: Double = 75.0
     @State private var weightKg: Double = 75.00
     @State private var waistCm: Double = 80.0
     @State private var includeBodyFat = false
@@ -68,7 +74,7 @@ struct LogMeasurementSheet: View {
     }
 
     private var previousWaistCm: Double? {
-        targetWeighIn?.waistCm ?? engine.weighIns.compactMap(\.waistCm).first
+        targetWeighIn?.waistCm ?? engine.latestWaistEntry?.waistCm
     }
 
     private var canSave: Bool {
@@ -141,13 +147,19 @@ struct LogMeasurementSheet: View {
                 }
                 if let latestW = engine.latestWeighIn?.weightKg {
                     let roundedHundredth = (latestW * 100.0).rounded() / 100.0
+                    fineAnchorKg = roundedHundredth.rounded()
                     let isFiveHundredthMultiple = abs((roundedHundredth * 20.0).rounded() - (roundedHundredth * 20.0)) < 1e-4
                     weightPrecision = isFiveHundredthMultiple ? .scaleStep : .fineStep
-                    let activeScale = weightPrecision.dialScale
+                    let activeScale = weightPrecision.dialScale(fineAnchorKg: fineAnchorKg)
                     weightKg = activeScale.value(forStep: activeScale.stepIndex(for: roundedHundredth))
                 }
-                if let latestFat = engine.weighIns.compactMap(\.bodyFatPercent).first {
+                if let latestFat = engine.latestBodyFatPercent {
                     bodyFatPercent = Self.fatScale.value(forStep: Self.fatScale.stepIndex(for: latestFat))
+                }
+            }
+            .onChange(of: weightPrecision) { _, newPrecision in
+                if newPrecision == .fineStep {
+                    fineAnchorKg = weightKg.rounded()
                 }
             }
         }
@@ -235,7 +247,7 @@ struct LogMeasurementSheet: View {
                     title: "Weight",
                     systemImage: "scalemass",
                     value: $weightKg,
-                    scale: weightPrecision.dialScale,
+                    scale: weightPrecision.dialScale(fineAnchorKg: fineAnchorKg),
                     unit: "kg",
                     tint: BulkheadPalette.gaugeEmerald,
                     style: .hero,
@@ -267,7 +279,7 @@ struct LogMeasurementSheet: View {
                     unit: "%",
                     tint: BulkheadPalette.marineBrass,
                     style: .compact,
-                    referenceValue: engine.weighIns.compactMap(\.bodyFatPercent).first
+                    referenceValue: engine.latestBodyFatPercent
                 )
             }
 

@@ -43,20 +43,26 @@ struct MetricTrendsSheet: View {
     @State private var pageOffset: Int = 0
     @State private var rawSelectionDate: Date?
     @State private var scrubbedPoint: MetricTrendPoint?
-    @State private var selectedMonthKey: String?
+    @State private var selectedMonthKey: Int?
     @State private var showAllWeeks = false
     @State private var showLogSheet = false
     @State private var showGoalEditor = false
     @State private var snapshot = MetricTrendsSnapshot.empty
 
+    private struct MetricLogItem {
+        let entry: HealthWeighIn
+        let value: Double
+        let monthKey: Int
+    }
+
     private struct MetricTrendsSnapshot {
-        let analysis: MetricTrendAnalysis
-        let window: MetricTrendWindow
-        let goalProgress: GoalProgressSummary?
-        let yDomain: ClosedRange<Double>
-        let metricEntries: [(entry: HealthWeighIn, value: Double)]
-        let monthBuckets: [(key: String, label: String)]
-        let filteredLogs: [(entry: HealthWeighIn, value: Double)]
+        var analysis: MetricTrendAnalysis
+        var window: MetricTrendWindow
+        var goalProgress: GoalProgressSummary?
+        var yDomain: ClosedRange<Double>
+        var metricEntries: [MetricLogItem]
+        var monthBuckets: [(key: Int, label: String)]
+        var filteredLogs: [MetricLogItem]
 
         static let empty = MetricTrendsSnapshot(
             analysis: MetricTrendEngine.analyze([], metric: .weight),
@@ -98,8 +104,8 @@ struct MetricTrendsSheet: View {
     private var currentWindow: MetricTrendWindow { snapshot.window }
     private var goalProgress: GoalProgressSummary? { snapshot.goalProgress }
     private var yDomain: ClosedRange<Double> { snapshot.yDomain }
-    private var monthBuckets: [(key: String, label: String)] { snapshot.monthBuckets }
-    private var filteredLogs: [(entry: HealthWeighIn, value: Double)] { snapshot.filteredLogs }
+    private var monthBuckets: [(key: Int, label: String)] { snapshot.monthBuckets }
+    private var filteredLogs: [MetricLogItem] { snapshot.filteredLogs }
 
     private var visibleRanges: [TrendWindowRange] {
         TrendWindowRange.visibleCases(hasGoal: engine.weightGoal.isEnabled)
@@ -152,40 +158,46 @@ struct MetricTrendsSheet: View {
         currentWindow.points.count <= 45 && !currentWindow.isDownsampled
     }
 
-    private func rebuildSnapshot() {
+    private func computeWindowAndDomain(
+        analysis: MetricTrendAnalysis,
+        goalProgress: GoalProgressSummary?
+    ) -> (window: MetricTrendWindow, yDomain: ClosedRange<Double>) {
         let effectiveRange: TrendWindowRange = (!engine.weightGoal.isEnabled && selectedRange == .goal)
             ? .thirtyDays
             : selectedRange
-
-        let computedAnalysis = MetricTrendEngine.analyze(engine.weighIns, metric: selectedMetric)
         let goalStart = engine.weightGoal.isEnabled ? engine.weightGoal.startDate : nil
-        let computedWindow = computedAnalysis.window(
+        let computedWindow = analysis.window(
             for: effectiveRange,
             pageOffset: pageOffset,
             goalStartDate: goalStart
         )
 
-        let computedGoalProgress: GoalProgressSummary? = selectedMetric == .weight
-            ? WeightGoalEngine.evaluate(goal: engine.weightGoal, analysis: computedAnalysis)
-            : nil
+        var lo = Double.infinity
+        var hi = -Double.infinity
+        for pt in computedWindow.points {
+            if pt.rawValue < lo { lo = pt.rawValue }
+            if pt.rawValue > hi { hi = pt.rawValue }
+            if pt.rollingAverage < lo { lo = pt.rollingAverage }
+            if pt.rollingAverage > hi { hi = pt.rollingAverage }
+        }
 
-        var values = computedWindow.points.flatMap { [$0.rawValue, $0.rollingAverage] }
-        if selectedMetric == .weight, let gp = computedGoalProgress {
+        if selectedMetric == .weight, let gp = goalProgress, lo.isFinite && hi.isFinite {
             let target = gp.goal.targetWeightKg
-            let nearCurrent = values.min().map { abs(target - $0) <= 6.0 } ?? false
-            let nearMax = values.max().map { abs(target - $0) <= 6.0 } ?? false
-            if effectiveRange == .goal || nearCurrent || nearMax {
+            let nearMin = abs(target - lo) <= 6.0
+            let nearMax = abs(target - hi) <= 6.0
+            if effectiveRange == .goal || nearMin || nearMax {
                 if gp.resolvedPhase == .maintenance {
-                    values.append(target - gp.goal.maintenanceBandKg)
-                    values.append(target + gp.goal.maintenanceBandKg)
+                    lo = min(lo, target - gp.goal.maintenanceBandKg)
+                    hi = max(hi, target + gp.goal.maintenanceBandKg)
                 } else {
-                    values.append(target)
+                    lo = min(lo, target)
+                    hi = max(hi, target)
                 }
             }
         }
 
         let domain: ClosedRange<Double>
-        if let lo = values.min(), let hi = values.max() {
+        if lo.isFinite && hi.isFinite {
             let minSpan = max(selectedMetric.noiseDeadband * 4.0, 0.8)
             let span = max(hi - lo, minSpan)
             let pad = max(span * 0.14, 0.25)
@@ -193,29 +205,47 @@ struct MetricTrendsSheet: View {
         } else {
             domain = 0...100
         }
+        return (computedWindow, domain)
+    }
 
-        let entries: [(entry: HealthWeighIn, value: Double)] = engine.weighIns.compactMap { entry in
-            guard let val = selectedMetric.value(from: entry), val.isFinite else { return nil }
-            return (entry, val)
-        }
-        let cal = Calendar.current
-        var seen: Set<String> = []
-        var buckets: [(String, String)] = []
-        for item in entries {
-            let comps = cal.dateComponents([.year, .month], from: item.entry.date)
-            guard let year = comps.year, let month = comps.month else { continue }
-            let key = String(format: "%04d-%02d", year, month)
-            if seen.insert(key).inserted {
-                buckets.append((key, Self.monthFormatter.string(from: item.entry.date)))
+    private func rebuildForMetricOrArchive() {
+        let computedAnalysis = engine.trendAnalysis(for: selectedMetric)
+        let computedGoalProgress: GoalProgressSummary? = selectedMetric == .weight
+            ? WeightGoalEngine.evaluate(goal: engine.weightGoal, analysis: computedAnalysis)
+            : nil
+        let (computedWindow, domain) = computeWindowAndDomain(
+            analysis: computedAnalysis,
+            goalProgress: computedGoalProgress
+        )
+
+        let monthKeys = engine.weighInMonthKeys
+        let monthLabels = engine.monthLabelsByKey
+        let hasPrecomputedMonths = monthKeys.count == engine.weighIns.count
+        let cal = hasPrecomputedMonths ? nil : Calendar.current
+        var entries: [MetricLogItem] = []
+        entries.reserveCapacity(engine.weighIns.count)
+        var seen: Set<Int> = []
+        var buckets: [(Int, String)] = []
+
+        for (idx, entry) in engine.weighIns.enumerated() {
+            guard let val = selectedMetric.value(from: entry), val.isFinite else { continue }
+            let monthKey: Int
+            if hasPrecomputedMonths {
+                monthKey = monthKeys[idx]
+            } else {
+                let comps = cal!.dateComponents([.year, .month], from: entry.date)
+                monthKey = (comps.year ?? 0) * 100 + (comps.month ?? 0)
+            }
+            entries.append(MetricLogItem(entry: entry, value: val, monthKey: monthKey))
+            if monthKey > 0 && seen.insert(monthKey).inserted {
+                let label = monthLabels[monthKey] ?? Self.monthFormatter.string(from: entry.date)
+                buckets.append((monthKey, label))
             }
         }
-        let filtered: [(entry: HealthWeighIn, value: Double)]
+
+        let filtered: [MetricLogItem]
         if let key = selectedMonthKey {
-            filtered = entries.filter { item in
-                let comps = cal.dateComponents([.year, .month], from: item.entry.date)
-                guard let year = comps.year, let month = comps.month else { return false }
-                return String(format: "%04d-%02d", year, month) == key
-            }
+            filtered = entries.filter { $0.monthKey == key }
         } else {
             filtered = entries
         }
@@ -231,6 +261,27 @@ struct MetricTrendsSheet: View {
         )
     }
 
+    private func rebuildWindowAndDomain(refreshGoal: Bool = false) {
+        let updatedGoal: GoalProgressSummary? = refreshGoal
+            ? (selectedMetric == .weight ? WeightGoalEngine.evaluate(goal: engine.weightGoal, analysis: snapshot.analysis) : nil)
+            : snapshot.goalProgress
+        let (computedWindow, domain) = computeWindowAndDomain(
+            analysis: snapshot.analysis,
+            goalProgress: updatedGoal
+        )
+        snapshot.goalProgress = updatedGoal
+        snapshot.window = computedWindow
+        snapshot.yDomain = domain
+    }
+
+    private func rebuildFilteredLogs() {
+        if let key = selectedMonthKey {
+            snapshot.filteredLogs = snapshot.metricEntries.filter { $0.monthKey == key }
+        } else {
+            snapshot.filteredLogs = snapshot.metricEntries
+        }
+    }
+
     var body: some View {
         ZStack {
             ambientCanvas
@@ -243,7 +294,7 @@ struct MetricTrendsSheet: View {
                     .padding(.bottom, 10)
 
                 ScrollView(.vertical, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 18) {
+                    LazyVStack(alignment: .leading, spacing: 18) {
                         metricSwitcherStrip
 
                         heroSummaryRow
@@ -278,9 +329,6 @@ struct MetricTrendsSheet: View {
                 }
             }
         }
-        .animation(.spring(duration: 0.34, bounce: 0.16), value: selectedMetric)
-        .animation(.spring(duration: 0.28, bounce: 0.14), value: selectedRange)
-        .animation(.spring(duration: 0.28, bounce: 0.14), value: pageOffset)
         .sensoryFeedback(.selection, trigger: scrubbedPoint?.id)
         .sensoryFeedback(.selection, trigger: selectedMetric)
         .sensoryFeedback(.selection, trigger: selectedRange)
@@ -295,16 +343,16 @@ struct MetricTrendsSheet: View {
             }
         }
         .onAppear {
-            rebuildSnapshot()
+            rebuildForMetricOrArchive()
         }
-        .onChange(of: engine.weighIns) { _, _ in
-            rebuildSnapshot()
+        .onChange(of: engine.archiveVersion) { _, _ in
+            rebuildForMetricOrArchive()
         }
         .onChange(of: engine.weightGoal) { _, newGoal in
             if !newGoal.isEnabled && selectedRange == .goal {
                 selectedRange = .thirtyDays
             }
-            rebuildSnapshot()
+            rebuildWindowAndDomain(refreshGoal: true)
         }
         .onChange(of: selectedMetric) { _, _ in
             pageOffset = 0
@@ -312,21 +360,21 @@ struct MetricTrendsSheet: View {
             scrubbedPoint = nil
             selectedMonthKey = nil
             showAllWeeks = false
-            rebuildSnapshot()
+            rebuildForMetricOrArchive()
         }
         .onChange(of: selectedRange) { _, _ in
             pageOffset = 0
             rawSelectionDate = nil
             scrubbedPoint = nil
-            rebuildSnapshot()
+            rebuildWindowAndDomain()
         }
         .onChange(of: pageOffset) { _, _ in
             rawSelectionDate = nil
             scrubbedPoint = nil
-            rebuildSnapshot()
+            rebuildWindowAndDomain()
         }
         .onChange(of: selectedMonthKey) { _, _ in
-            rebuildSnapshot()
+            rebuildFilteredLogs()
         }
         .sheet(isPresented: $showLogSheet) {
             LogMeasurementSheet(
@@ -340,25 +388,30 @@ struct MetricTrendsSheet: View {
         }
     }
 
-    // MARK: - Ambient Backdrop
+    // MARK: - Ambient Backdrop (Zero-Blur RadialGradients for 120 Hz Scroll Compositing)
 
     private var ambientCanvas: some View {
-        ZStack {
+        let topGlow = trendTint.opacity(colorScheme == .dark ? 0.16 : 0.11)
+        let bottomGlow = Color.indigo.opacity(colorScheme == .dark ? 0.12 : 0.07)
+
+        return ZStack {
             canvasBackground
 
-            Circle()
-                .fill(trendTint.opacity(colorScheme == .dark ? 0.18 : 0.12))
-                .frame(width: 320, height: 320)
-                .blur(radius: 100)
-                .offset(x: 90, y: -220)
+            RadialGradient(
+                colors: [topGlow, topGlow.opacity(0.32), .clear],
+                center: UnitPoint(x: 0.72, y: 0.16),
+                startRadius: 10,
+                endRadius: 260
+            )
 
-            Circle()
-                .fill(Color.indigo.opacity(colorScheme == .dark ? 0.14 : 0.08))
-                .frame(width: 280, height: 280)
-                .blur(radius: 100)
-                .offset(x: -110, y: 200)
+            RadialGradient(
+                colors: [bottomGlow, bottomGlow.opacity(0.28), .clear],
+                center: UnitPoint(x: 0.22, y: 0.78),
+                startRadius: 10,
+                endRadius: 240
+            )
         }
-        .animation(.easeInOut(duration: 0.5), value: selectedMetric)
+        .animation(.easeInOut(duration: 0.4), value: selectedMetric)
     }
 
     // MARK: - Top Header Bar (Single-Line Non-Wrapping Goal Pill)
@@ -489,6 +542,7 @@ struct MetricTrendsSheet: View {
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 2)
+                .animation(.snappy(duration: 0.22), value: selectedMetric)
             }
         }
     }
@@ -635,7 +689,6 @@ struct MetricTrendsSheet: View {
         let points = currentWindow.points
         let domain = yDomain
         let floor = domain.lowerBound
-        let latestID = points.last?.id
         let activeGoal = selectedMetric == .weight ? goalProgress : nil
 
         return Chart {
@@ -685,9 +738,7 @@ struct MetricTrendsSheet: View {
                         endPoint: .bottom
                     )
                 )
-            }
 
-            ForEach(points) { point in
                 LineMark(
                     x: .value("Date", point.date),
                     y: .value(selectedMetric.fullTitle, point.rawValue),
@@ -696,9 +747,7 @@ struct MetricTrendsSheet: View {
                 .interpolationMethod(.linear)
                 .lineStyle(StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round))
                 .foregroundStyle(measuredColor)
-            }
 
-            ForEach(points) { point in
                 LineMark(
                     x: .value("Date", point.date),
                     y: .value("Trend", point.rollingAverage),
@@ -711,13 +760,30 @@ struct MetricTrendsSheet: View {
 
             if showPointMarkers {
                 ForEach(points) { point in
-                    let isLatest = (point.id == latestID) && (scrubbedPoint == nil)
                     PointMark(
                         x: .value("Date", point.date),
                         y: .value(selectedMetric.fullTitle, point.rawValue)
                     )
+                    .symbol(.circle)
+                    .symbolSize(48)
+                    .foregroundStyle(measuredColor)
+
+                    PointMark(
+                        x: .value("Date", point.date),
+                        y: .value(selectedMetric.fullTitle, point.rawValue)
+                    )
+                    .symbol(.circle)
+                    .symbolSize(16)
+                    .foregroundStyle(canvasBackground)
+                }
+
+                if scrubbedPoint == nil, let latest = points.last {
+                    PointMark(
+                        x: .value("Date", latest.date),
+                        y: .value(selectedMetric.fullTitle, latest.rawValue)
+                    )
                     .symbol {
-                        hollowMarker(isHighlighted: isLatest)
+                        hollowMarker(isHighlighted: true)
                     }
                 }
             }
@@ -778,9 +844,18 @@ struct MetricTrendsSheet: View {
         ZStack {
             if isHighlighted {
                 Circle()
-                    .fill(measuredColor.opacity(colorScheme == .dark ? 0.36 : 0.22))
-                    .frame(width: 22, height: 22)
-                    .blur(radius: 4)
+                    .fill(
+                        RadialGradient(
+                            colors: [
+                                measuredColor.opacity(colorScheme == .dark ? 0.36 : 0.24),
+                                measuredColor.opacity(0.0)
+                            ],
+                            center: .center,
+                            startRadius: 3,
+                            endRadius: 12
+                        )
+                    )
+                    .frame(width: 24, height: 24)
             }
             Circle()
                 .fill(canvasBackground)
@@ -912,6 +987,7 @@ struct MetricTrendsSheet: View {
                 .padding(3)
                 .glassEffect(.regular, in: .capsule)
                 .glassEffectID("range-segment", in: glassNS)
+                .animation(.snappy(duration: 0.2), value: selectedRange)
 
                 Button {
                     pageOffset = max(0, pageOffset - 1)
@@ -1354,7 +1430,8 @@ struct MetricTrendsSheet: View {
                                     .foregroundStyle(.tertiary)
                             }
 
-                            TrendSparkline(points: row.sparklinePoints, tint: trendTint, colorScheme: colorScheme)
+                            TrendSparkline(points: row.sparklinePoints, tint: trendTint, isDark: colorScheme == .dark)
+                                .equatable()
                                 .frame(width: 96, height: 22)
                         }
                         .padding(.vertical, 8)
@@ -1613,61 +1690,92 @@ struct MetricTrendsSheet: View {
     }
 }
 
-// MARK: - Mini Period Sparkline
+// MARK: - Lightweight Pure-Canvas Period Sparkline (Zero Swift Charts Overhead)
 
-private struct TrendSparkline: View {
+private struct TrendSparkline: View, Equatable {
     let points: [MetricTrendPoint]
     let tint: Color
-    let colorScheme: ColorScheme
-
-    private var yDomain: ClosedRange<Double> {
-        let vals = points.map(\.rollingAverage)
-        guard let lo = vals.min(), let hi = vals.max() else { return 0...1 }
-        let span = max(hi - lo, 0.2)
-        let pad = span * 0.18
-        return (lo - pad)...(hi + pad)
-    }
+    let isDark: Bool
 
     var body: some View {
-        let domain = yDomain
-        let floor = domain.lowerBound
         if points.count >= 2 {
-            Chart(points) { point in
-                AreaMark(
-                    x: .value("Date", point.date),
-                    yStart: .value("Floor", floor),
-                    yEnd: .value("Trend", point.rollingAverage)
-                )
-                .interpolationMethod(.monotone)
-                .foregroundStyle(
-                    LinearGradient(
-                        colors: [
-                            tint.opacity(colorScheme == .dark ? 0.24 : 0.16),
-                            tint.opacity(0.0)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
+            Canvas { ctx, size in
+                guard size.width > 1, size.height > 1 else { return }
+                var lo = points[0].rollingAverage
+                var hi = lo
+                for pt in points {
+                    let v = pt.rollingAverage
+                    if v < lo { lo = v }
+                    if v > hi { hi = v }
+                }
+                let span = max(hi - lo, 0.2)
+                let pad = span * 0.18
+                let minVal = lo - pad
+                let yRange = max((hi + pad) - minVal, 1e-6)
+
+                let t0 = points[0].date.timeIntervalSinceReferenceDate
+                let tSpan = max(points[points.count - 1].date.timeIntervalSinceReferenceDate - t0, 1.0)
+                let insetY: CGFloat = 2
+                let drawH = max(1, size.height - insetY * 2)
+
+                var coords: [CGPoint] = []
+                coords.reserveCapacity(points.count)
+                for pt in points {
+                    let x = size.width * CGFloat((pt.date.timeIntervalSinceReferenceDate - t0) / tSpan)
+                    let norm = CGFloat((pt.rollingAverage - minVal) / yRange)
+                    let y = insetY + drawH * (1.0 - norm)
+                    coords.append(CGPoint(x: x, y: y))
+                }
+
+                var strokePath = Path()
+                strokePath.move(to: coords[0])
+                if coords.count == 2 {
+                    strokePath.addLine(to: coords[1])
+                } else {
+                    for i in 1..<coords.count {
+                        let prev = coords[i - 1]
+                        let curr = coords[i]
+                        let mid = CGPoint(x: (prev.x + curr.x) * 0.5, y: (prev.y + curr.y) * 0.5)
+                        if i == 1 {
+                            strokePath.addLine(to: mid)
+                        } else {
+                            strokePath.addQuadCurve(to: mid, control: prev)
+                        }
+                    }
+                    strokePath.addLine(to: coords[coords.count - 1])
+                }
+
+                var areaPath = strokePath
+                areaPath.addLine(to: CGPoint(x: coords[coords.count - 1].x, y: size.height))
+                areaPath.addLine(to: CGPoint(x: coords[0].x, y: size.height))
+                areaPath.closeSubpath()
+
+                let areaGradient = Gradient(colors: [
+                    tint.opacity(isDark ? 0.24 : 0.16),
+                    tint.opacity(0.0)
+                ])
+                ctx.fill(
+                    areaPath,
+                    with: .linearGradient(
+                        areaGradient,
+                        startPoint: CGPoint(x: 0, y: 0),
+                        endPoint: CGPoint(x: 0, y: size.height)
                     )
                 )
-
-                LineMark(
-                    x: .value("Date", point.date),
-                    y: .value("Trend", point.rollingAverage)
+                ctx.stroke(
+                    strokePath,
+                    with: .color(tint.opacity(isDark ? 0.85 : 0.78)),
+                    style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round)
                 )
-                .interpolationMethod(.monotone)
-                .lineStyle(StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round))
-                .foregroundStyle(tint.opacity(colorScheme == .dark ? 0.85 : 0.78))
             }
-            .chartYScale(domain: domain)
-            .chartXAxis(.hidden)
-            .chartYAxis(.hidden)
-            .chartLegend(.hidden)
             .allowsHitTesting(false)
+            .accessibilityHidden(true)
         } else {
             Rectangle()
                 .fill(Color.primary.opacity(0.10))
                 .frame(height: 1)
                 .padding(.vertical, 10)
+                .accessibilityHidden(true)
         }
     }
 }

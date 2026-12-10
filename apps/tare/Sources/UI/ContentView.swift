@@ -1,9 +1,8 @@
 // ContentView.swift — Native iOS 26/27 3-tab Liquid Glass root (Scale · Trends · History) + Iconic Hero Dial & Compact Glance Strip.
 // INVARIANT: Zero duplicate chart UI on Scale tab (BPINP); Liquid Glass stays on hero dial, glance strip, bottom TabView, and floating chrome.
-// WHY: Gives Scale an unobstructed hardware readout with a 1-tap glance bridge to Trends, plus haptic & crisp crossfade tab transitions.
+// WHY: Gives Scale an unobstructed hardware readout with a 1-tap glance bridge to Trends, plus haptic & crisp native tab transitions.
 
 import BulkheadUI
-import Charts
 import SwiftUI
 
 enum TareTab: String, Hashable {
@@ -28,13 +27,13 @@ struct ContentView: View {
 
     @State private var cachedWeightAnalysis: MetricTrendAnalysis = MetricTrendEngine.analyze([], metric: .weight)
     @State private var cachedGoalProgress: GoalProgressSummary?
-    @State private var cachedSparklinePoints: [MetricTrendPoint] = []
+    @State private var cachedSparklineValues: [Double] = []
 
     private func refreshWeightSummary() {
-        let analysis = MetricTrendEngine.analyze(engine.weighIns, metric: .weight)
+        let analysis = engine.trendAnalysis(for: .weight)
         cachedWeightAnalysis = analysis
         cachedGoalProgress = WeightGoalEngine.evaluate(goal: engine.weightGoal, analysis: analysis)
-        cachedSparklinePoints = analysis.window(for: .thirtyDays).points
+        cachedSparklineValues = analysis.window(for: .thirtyDays).points.map(\.rollingAverage)
     }
 
     private var displayedWeight: Double? {
@@ -56,7 +55,7 @@ struct ContentView: View {
     }
 
     private var displayedWaist: Double? {
-        engine.latestWeighIn?.waistCm ?? engine.weighIns.compactMap(\.waistCm).first
+        engine.latestWeighIn?.waistCm ?? engine.latestWaistEntry?.waistCm
     }
 
     private var displayedBMI: Double? {
@@ -115,8 +114,6 @@ struct ContentView: View {
         TabView(selection: $selectedTab) {
             Tab("Scale", systemImage: "scalemass.fill", value: TareTab.scale) {
                 scaleTabView
-                    .opacity(selectedTab == .scale ? 1 : 0.01)
-                    .animation(.easeOut(duration: 0.15), value: selectedTab)
             }
 
             Tab("Trends", systemImage: "chart.xyaxis.line", value: TareTab.trends) {
@@ -126,8 +123,6 @@ struct ContentView: View {
                     externalMetricSelection: $trendsMetric,
                     onOpenSettings: { showSettings = true }
                 )
-                .opacity(selectedTab == .trends ? 1 : 0.01)
-                .animation(.easeOut(duration: 0.15), value: selectedTab)
             }
 
             Tab("History", systemImage: "clock.arrow.circlepath", value: TareTab.history) {
@@ -135,8 +130,6 @@ struct ContentView: View {
                     isEmbeddedTab: true,
                     onOpenSettings: { showSettings = true }
                 )
-                .opacity(selectedTab == .history ? 1 : 0.01)
-                .animation(.easeOut(duration: 0.15), value: selectedTab)
             }
             .badge(engine.heldWeighIns.count)
         }
@@ -179,7 +172,7 @@ struct ContentView: View {
             refreshWeightSummary()
             evaluateOnboardingPresentation()
         }
-        .onChange(of: engine.weighIns) { _, _ in
+        .onChange(of: engine.archiveVersion) { _, _ in
             refreshWeightSummary()
         }
         .onChange(of: engine.weightGoal) { _, _ in
@@ -207,7 +200,7 @@ struct ContentView: View {
             showWelcomeSheet = true
             return
         }
-        if args.contains("--ui-preview-fixture") {
+        if args.contains("--ui-preview-fixture") || args.contains("--ui-preview-850") {
             return
         }
         #endif
@@ -260,25 +253,30 @@ struct ContentView: View {
         .animation(.spring(duration: 0.35, bounce: 0.2), value: engine.heldWeighIns.count)
     }
 
-    // MARK: - Ambient Refraction Backdrop
+    // MARK: - Ambient Refraction Backdrop (Zero-Blur RadialGradients for 120 Hz Compositing)
 
     private var ambientCanvas: some View {
-        ZStack {
+        let topGlow = accentColor.opacity(colorScheme == .dark ? 0.24 : 0.16)
+        let bottomGlow = Color.indigo.opacity(colorScheme == .dark ? 0.18 : 0.11)
+
+        return ZStack {
             (colorScheme == .dark ? Color(red: 0.04, green: 0.05, blue: 0.08) : Color(red: 0.95, green: 0.97, blue: 0.99))
 
-            Circle()
-                .fill(accentColor.opacity(colorScheme == .dark ? 0.30 : 0.20))
-                .frame(width: 340, height: 340)
-                .blur(radius: 95)
-                .offset(x: -85, y: -190)
+            RadialGradient(
+                colors: [topGlow, topGlow.opacity(0.35), .clear],
+                center: UnitPoint(x: 0.26, y: 0.20),
+                startRadius: 10,
+                endRadius: 270
+            )
 
-            Circle()
-                .fill(Color.indigo.opacity(colorScheme == .dark ? 0.22 : 0.14))
-                .frame(width: 300, height: 300)
-                .blur(radius: 100)
-                .offset(x: 110, y: 190)
+            RadialGradient(
+                colors: [bottomGlow, bottomGlow.opacity(0.30), .clear],
+                center: UnitPoint(x: 0.78, y: 0.78),
+                startRadius: 10,
+                endRadius: 250
+            )
         }
-        .animation(.easeInOut(duration: 0.8), value: accentColor)
+        .animation(.easeInOut(duration: 0.6), value: accentColor)
     }
 
     // MARK: - Floating Liquid Glass Chrome
@@ -511,23 +509,28 @@ struct ContentView: View {
                     .fill(Color.primary.opacity(0.10))
                     .frame(width: 1, height: 28)
 
-                // Right: Smoothed Weekly Pace + Mini 30D Sparkline
+                // Right: Smoothed Weekly Pace + Mini 30D Canvas Sparkline
                 HStack(spacing: 10) {
                     if let mom = cachedWeightAnalysis.momentum {
                         VStack(alignment: .trailing, spacing: 1) {
                             Text(ChartMetric.weight.formattedWeeklyRate(mom.ratePerWeek))
                                 .font(.system(size: 13.5, weight: .bold, design: .rounded))
                                 .monospacedDigit()
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .foregroundStyle(.primary)
                             Text(mom.state.label)
                                 .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .foregroundStyle(.secondary)
                         }
                     }
 
-                    if cachedSparklinePoints.count >= 2 {
-                        GlanceMiniSparkline(points: cachedSparklinePoints, tint: trendTint)
-                            .frame(width: 52, height: 24)
+                    if cachedSparklineValues.count >= 2 {
+                        GlanceMiniSparkline(values: cachedSparklineValues, tint: trendTint)
+                            .equatable()
+                            .frame(width: 48, height: 24)
                     }
 
                     Image(systemName: "chevron.right")
@@ -685,43 +688,108 @@ struct ContentView: View {
         return fmt
     }()
 
+    private struct DayBoundaries {
+        let todayStart: TimeInterval
+        let tomorrowStart: TimeInterval
+        let yesterdayStart: TimeInterval
+        let yearStart: TimeInterval
+        let nextYearStart: TimeInterval
+
+        static func current(for now: Date = Date()) -> DayBoundaries {
+            let cal = Calendar.current
+            let today = cal.startOfDay(for: now)
+            let tomorrow = cal.date(byAdding: .day, value: 1, to: today) ?? today.addingTimeInterval(86_400)
+            let yesterday = cal.date(byAdding: .day, value: -1, to: today) ?? today.addingTimeInterval(-86_400)
+            let year = cal.component(.year, from: today)
+            let yearStartDate = cal.date(from: DateComponents(year: year, month: 1, day: 1)) ?? today
+            let nextYearStartDate = cal.date(from: DateComponents(year: year + 1, month: 1, day: 1)) ?? tomorrow
+            return DayBoundaries(
+                todayStart: today.timeIntervalSinceReferenceDate,
+                tomorrowStart: tomorrow.timeIntervalSinceReferenceDate,
+                yesterdayStart: yesterday.timeIntervalSinceReferenceDate,
+                yearStart: yearStartDate.timeIntervalSinceReferenceDate,
+                nextYearStart: nextYearStartDate.timeIntervalSinceReferenceDate
+            )
+        }
+    }
+
+    @MainActor
+    private static var cachedBoundaries: DayBoundaries = .current()
+
+    @MainActor
     static func formatCalmTimestamp(_ date: Date) -> String {
-        let cal = Calendar.current
-        if cal.isDateInToday(date) {
+        let nowRef = Date().timeIntervalSinceReferenceDate
+        if nowRef < cachedBoundaries.todayStart || nowRef >= cachedBoundaries.tomorrowStart {
+            cachedBoundaries = .current()
+        }
+        let ref = date.timeIntervalSinceReferenceDate
+        if ref >= cachedBoundaries.todayStart && ref < cachedBoundaries.tomorrowStart {
             return "Today · \(timeFormatter.string(from: date))"
         }
-        if cal.isDateInYesterday(date) {
+        if ref >= cachedBoundaries.yesterdayStart && ref < cachedBoundaries.todayStart {
             return "Yesterday · \(timeFormatter.string(from: date))"
         }
-        let fmt = cal.isDate(date, equalTo: Date(), toGranularity: .year) ? monthDayFormatter : monthDayYearFormatter
+        let fmt = (ref >= cachedBoundaries.yearStart && ref < cachedBoundaries.nextYearStart)
+            ? monthDayFormatter
+            : monthDayYearFormatter
         return fmt.string(from: date)
     }
 }
 
-private struct GlanceMiniSparkline: View {
-    let points: [MetricTrendPoint]
+private struct GlanceMiniSparkline: View, Equatable {
+    let values: [Double]
     let tint: Color
 
     var body: some View {
-        let vals = points.map(\.rollingAverage)
-        let lo = vals.min() ?? 0
-        let hi = vals.max() ?? 1
-        let pad = max((hi - lo) * 0.2, 0.15)
-        let domain = (lo - pad)...(hi + pad)
+        Canvas { ctx, size in
+            guard values.count >= 2, size.width > 1, size.height > 1 else { return }
+            var lo = values[0]
+            var hi = values[0]
+            for v in values {
+                if v < lo { lo = v }
+                if v > hi { hi = v }
+            }
+            let pad = max((hi - lo) * 0.2, 0.15)
+            let minVal = lo - pad
+            let span = max((hi + pad) - minVal, 1e-6)
+            let insetY: CGFloat = 2
+            let drawH = max(1, size.height - insetY * 2)
+            let stepX = size.width / CGFloat(values.count - 1)
 
-        Chart(points) { pt in
-            LineMark(
-                x: .value("Date", pt.date),
-                y: .value("Trend", pt.rollingAverage)
+            var pts: [CGPoint] = []
+            pts.reserveCapacity(values.count)
+            for (i, v) in values.enumerated() {
+                let x = CGFloat(i) * stepX
+                let norm = CGFloat((v - minVal) / span)
+                let y = insetY + drawH * (1.0 - norm)
+                pts.append(CGPoint(x: x, y: y))
+            }
+
+            var path = Path()
+            path.move(to: pts[0])
+            if pts.count == 2 {
+                path.addLine(to: pts[1])
+            } else {
+                for i in 1..<pts.count {
+                    let prev = pts[i - 1]
+                    let curr = pts[i]
+                    let mid = CGPoint(x: (prev.x + curr.x) * 0.5, y: (prev.y + curr.y) * 0.5)
+                    if i == 1 {
+                        path.addLine(to: mid)
+                    } else {
+                        path.addQuadCurve(to: mid, control: prev)
+                    }
+                }
+                path.addLine(to: pts[pts.count - 1])
+            }
+
+            ctx.stroke(
+                path,
+                with: .color(tint),
+                style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round)
             )
-            .interpolationMethod(.monotone)
-            .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-            .foregroundStyle(tint)
         }
-        .chartYScale(domain: domain)
-        .chartXAxis(.hidden)
-        .chartYAxis(.hidden)
-        .chartLegend(.hidden)
         .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }

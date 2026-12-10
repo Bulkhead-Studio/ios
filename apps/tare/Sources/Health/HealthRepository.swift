@@ -426,6 +426,89 @@ final class HealthRepository: @unchecked Sendable {
 
     // MARK: - Single Source of Truth Read (Full History Back to Day 1)
 
+    private struct RawQuantitySample: Sendable {
+        let uuid: UUID
+        let startDate: Date
+        let epoch: TimeInterval
+        let value: Double
+        let sourceName: String
+        let sourceBundleID: String
+        let externalUUID: String?
+    }
+
+    private struct SampleIndex: Sendable {
+        let byExt: [String: RawQuantitySample]
+        let bySourceDescending: [String: [RawQuantitySample]]
+    }
+
+    private static func buildIndex(_ samples: [RawQuantitySample]) -> SampleIndex {
+        var byExt: [String: RawQuantitySample] = [:]
+        byExt.reserveCapacity(samples.count / 4)
+        var bySource: [String: [RawQuantitySample]] = [:]
+        for s in samples {
+            if let ext = s.externalUUID {
+                byExt[ext] = s
+            }
+            bySource[s.sourceBundleID, default: []].append(s)
+        }
+        // Ensure descending epoch order per source so O(log N) binary search is invariant-safe.
+        for key in bySource.keys {
+            bySource[key]?.sort { $0.epoch > $1.epoch }
+        }
+        return SampleIndex(byExt: byExt, bySourceDescending: bySource)
+    }
+
+    /// O(log N) nearest-timestamp lookup within ±65 s for a matching source bundle ID.
+    private static func matchSample(
+        for weight: RawQuantitySample,
+        in index: SampleIndex
+    ) -> RawQuantitySample? {
+        if let ext = weight.externalUUID, let exact = index.byExt[ext] {
+            return exact
+        }
+        guard let candidates = index.bySourceDescending[weight.sourceBundleID], !candidates.isEmpty else {
+            return nil
+        }
+
+        let target = weight.epoch
+        let maxDelta: TimeInterval = 65.0
+
+        // Binary search descending epochs for the first element with epoch <= target.
+        var lo = 0
+        var hi = candidates.count
+        while lo < hi {
+            let mid = (lo + hi) >> 1
+            if candidates[mid].epoch > target {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+
+        var best: RawQuantitySample?
+        var bestDelta = maxDelta
+
+        // Scan only immediate neighbors within ±65 s in both directions (typically 1–2 elements).
+        var idx = lo
+        while idx < candidates.count {
+            let d = target - candidates[idx].epoch
+            if d >= bestDelta { break }
+            bestDelta = d
+            best = candidates[idx]
+            idx += 1
+        }
+        idx = lo - 1
+        while idx >= 0 {
+            let d = candidates[idx].epoch - target
+            if d >= bestDelta { break }
+            bestDelta = d
+            best = candidates[idx]
+            idx -= 1
+        }
+
+        return best
+    }
+
     func fetchArchive(profile: UserProfile) async -> (entries: [HealthWeighIn], audit: HealthArchiveAudit) {
         guard isAvailable,
               let massType = HKQuantityType.quantityType(forIdentifier: .bodyMass),
@@ -436,196 +519,184 @@ final class HealthRepository: @unchecked Sendable {
             return ([], .empty)
         }
 
-        async let massSamples = querySamples(type: massType, limit: HKObjectQueryNoLimit)
-        async let fatSamples = querySamples(type: fatType, limit: HKObjectQueryNoLimit)
-        async let bmiSamples = querySamples(type: bmiType, limit: HKObjectQueryNoLimit)
-        async let leanSamples = querySamples(type: leanType, limit: HKObjectQueryNoLimit)
-        async let waistSamples = querySamples(type: waistType, limit: HKObjectQueryNoLimit)
+        let kgUnit = HKUnit.gramUnit(with: .kilo)
+        let pctUnit = HKUnit.percent()
+        let countUnit = HKUnit.count()
+        let cmUnit = HKUnit.meterUnit(with: .centi)
+
+        async let massSamples = queryRawSamples(type: massType, unit: kgUnit, scale: 1.0, limit: HKObjectQueryNoLimit)
+        async let fatSamples = queryRawSamples(type: fatType, unit: pctUnit, scale: 100.0, limit: HKObjectQueryNoLimit)
+        async let bmiSamples = queryRawSamples(type: bmiType, unit: countUnit, scale: 1.0, limit: HKObjectQueryNoLimit)
+        async let leanSamples = queryRawSamples(type: leanType, unit: kgUnit, scale: 1.0, limit: HKObjectQueryNoLimit)
+        async let waistSamples = queryRawSamples(type: waistType, unit: cmUnit, scale: 1.0, limit: HKObjectQueryNoLimit)
 
         let (weights, fats, bmis, leans, waists) = await (massSamples, fatSamples, bmiSamples, leanSamples, waistSamples)
         let ownBundleID = Bundle.main.bundleIdentifier ?? "studio.bulkhead.dev.tare"
         let bgSet = loadBackgroundExternalUUIDs()
-
-        func index(_ samples: [HKQuantitySample]) -> (byExt: [String: HKQuantitySample], bySource: [String: [HKQuantitySample]], all: [HKQuantitySample]) {
-            var byExt: [String: HKQuantitySample] = [:]
-            var bySource: [String: [HKQuantitySample]] = [:]
-            for s in samples {
-                if let ext = s.metadata?[HKMetadataKeyExternalUUID] as? String {
-                    byExt[ext] = s
-                }
-                bySource[s.sourceRevision.source.bundleIdentifier, default: []].append(s)
-            }
-            return (byExt, bySource, samples)
-        }
-
-        let fatIdx = index(fats)
-        let bmiIdx = index(bmis)
-        let leanIdx = index(leans)
-
-        func matchSample(
-            for weight: HKQuantitySample,
-            in idx: (byExt: [String: HKQuantitySample], bySource: [String: [HKQuantitySample]], all: [HKQuantitySample])
-        ) -> HKQuantitySample? {
-            if let ext = weight.metadata?[HKMetadataKeyExternalUUID] as? String,
-               let exact = idx.byExt[ext] {
-                return exact
-            }
-            let candidates = idx.bySource[weight.sourceRevision.source.bundleIdentifier] ?? []
-            var best: HKQuantitySample?
-            var bestDelta: TimeInterval = 65.0
-            for c in candidates {
-                let d = abs(c.startDate.timeIntervalSince(weight.startDate))
-                if d < bestDelta {
-                    bestDelta = d
-                    best = c
-                }
-            }
-            return best
-        }
-
-        // Pre-match every Waist sample to its nearest weigh-in on the SAME calendar day (deduping identical timestamps).
-        // WHY: Users often tape-measure waist minutes or hours after stepping on the scale, so a 2-minute window misses records.
-        let cal = Calendar.current
-        var seenWaistEpochs: Set<Int> = []
-        let dedupWaists = waists.filter { seenWaistEpochs.insert(Int($0.startDate.timeIntervalSince1970)).inserted }
-        var weightsByDay: [Date: [HKQuantitySample]] = [:]
-        for w in weights {
-            weightsByDay[cal.startOfDay(for: w.startDate), default: []].append(w)
-        }
-        var waistForWeightUUID: [UUID: HKQuantitySample] = [:]
-        for ws in dedupWaists {
-            // Exact externalUUID match first (supports Tare and legacy Poise attached waist records).
-            if let ext = ws.metadata?[HKMetadataKeyExternalUUID] as? String,
-               let exactW = weights.first(where: { ($0.metadata?[HKMetadataKeyExternalUUID] as? String) == ext }) {
-                waistForWeightUUID[exactW.uuid] = ws
-                continue
-            }
-            let day = cal.startOfDay(for: ws.startDate)
-            if let dayWeights = weightsByDay[day],
-               let nearest = dayWeights.min(by: { abs($0.startDate.timeIntervalSince(ws.startDate)) < abs($1.startDate.timeIntervalSince(ws.startDate)) }),
-               waistForWeightUUID[nearest.uuid] == nil {
-                waistForWeightUUID[nearest.uuid] = ws
-            }
-        }
-
-        var rows: [HealthWeighIn] = []
-        var seenExtIDs: Set<String> = []
-        var sourceAccum: [String: (weights: Int, fats: Int, waists: Int, earliest: Date, latest: Date)] = [:]
-        var externalFatPairsBySource: [String: [(weightKg: Double, fatPercent: Double)]] = [:]
-        var latestExtFat: ExternalFatReference?
-
-        for w in weights {
-            let source = w.sourceRevision.source
-            let isOwn = source.bundleIdentifier == ownBundleID
-            let extID = w.metadata?[HKMetadataKeyExternalUUID] as? String
-            if let extID { seenExtIDs.insert(extID) }
-
-            let kg = w.quantity.doubleValue(for: .gramUnit(with: .kilo))
-            let fatSample = matchSample(for: w, in: fatIdx)
-            let bmiSample = matchSample(for: w, in: bmiIdx)
-            let leanSample = matchSample(for: w, in: leanIdx)
-            let waistSample = waistForWeightUUID[w.uuid]
-
-            let fatPct = fatSample.map { $0.quantity.doubleValue(for: .percent()) * 100.0 }
-            let bmiVal = bmiSample?.quantity.doubleValue(for: .count())
-            let leanVal = leanSample?.quantity.doubleValue(for: .gramUnit(with: .kilo))
-            let waistVal = waistSample?.quantity.doubleValue(for: .meterUnit(with: .centi))
-
-            var ownedUUIDs: [UUID] = []
-            if isOwn {
-                ownedUUIDs.append(w.uuid)
-                if let s = fatSample, s.sourceRevision.source.bundleIdentifier == ownBundleID { ownedUUIDs.append(s.uuid) }
-                if let s = bmiSample, s.sourceRevision.source.bundleIdentifier == ownBundleID { ownedUUIDs.append(s.uuid) }
-                if let s = leanSample, s.sourceRevision.source.bundleIdentifier == ownBundleID { ownedUUIDs.append(s.uuid) }
-                if let s = waistSample, s.sourceRevision.source.bundleIdentifier == ownBundleID { ownedUUIDs.append(s.uuid) }
-            }
-
-            let row = HealthWeighIn(
-                id: w.uuid,
-                date: w.startDate,
-                weightKg: kg,
-                bodyFatPercent: fatPct,
-                bmi: bmiVal,
-                leanMassKg: leanVal,
-                waistCm: waistVal,
-                sourceName: source.name,
-                isOwnedByTare: isOwn,
-                capturedInBackground: extID.map { bgSet.contains($0) } ?? false,
-                ownedSampleUUIDs: ownedUUIDs,
-                externalUUID: extID
-            )
-            rows.append(row)
-
-            if var acc = sourceAccum[source.name] {
-                acc.weights += 1
-                if fatPct != nil { acc.fats += 1 }
-                if waistVal != nil { acc.waists += 1 }
-                if w.startDate < acc.earliest { acc.earliest = w.startDate }
-                if w.startDate > acc.latest { acc.latest = w.startDate }
-                sourceAccum[source.name] = acc
-            } else {
-                sourceAccum[source.name] = (1, fatPct != nil ? 1 : 0, waistVal != nil ? 1 : 0, w.startDate, w.startDate)
-            }
-
-            if !isOwn, let fatPct {
-                externalFatPairsBySource[source.name, default: []].append((kg, fatPct))
-                if latestExtFat == nil {
-                    latestExtFat = ExternalFatReference(
-                        sourceName: source.name,
-                        date: w.startDate,
-                        weightKg: kg,
-                        fatPercent: fatPct
-                    )
-                }
-            }
-        }
-
-        // Fit personal on-device OLS curve on the richest external source (e.g. 759 Feelfit points -> R²=0.9988, MAE=0.02%).
-        let fittedBaseline: LearnedBaseline? = externalFatPairsBySource
-            .sorted { $0.value.count > $1.value.count }
-            .first
-            .flatMap { BodyComposition.fitLearnedBaseline(sourceName: $0.key, samples: $0.value, heightCm: profile.heightCm) }
-
         let pending = loadPending()
-        let stillPending = pending.filter { p in
-            !seenExtIDs.contains(p.externalUUID) && Date().timeIntervalSince(p.date) < 600
+        let heightCm = profile.heightCm
+
+        let computed = await Task.detached(priority: .userInitiated) { () -> (rows: [HealthWeighIn], audit: HealthArchiveAudit, stillPending: [PendingWeighIn], latestExtFat: ExternalFatReference?) in
+            let fatIdx = Self.buildIndex(fats)
+            let bmiIdx = Self.buildIndex(bmis)
+            let leanIdx = Self.buildIndex(leans)
+
+            // Pre-match every Waist sample to its nearest weigh-in on the SAME calendar day (deduping identical timestamps).
+            // WHY: Users often tape-measure waist minutes or hours after stepping on the scale, so a 2-minute window misses records.
+            let cal = Calendar.current
+            var seenWaistEpochs: Set<Int> = []
+            seenWaistEpochs.reserveCapacity(waists.count)
+            let dedupWaists = waists.filter { seenWaistEpochs.insert(Int($0.epoch)).inserted }
+
+            var weightsByExt: [String: RawQuantitySample] = [:]
+            var weightsByDay: [Date: [RawQuantitySample]] = [:]
+            weightsByDay.reserveCapacity(weights.count)
+            for w in weights {
+                if let ext = w.externalUUID, weightsByExt[ext] == nil {
+                    weightsByExt[ext] = w
+                }
+                weightsByDay[cal.startOfDay(for: w.startDate), default: []].append(w)
+            }
+
+            var waistForWeightUUID: [UUID: RawQuantitySample] = [:]
+            waistForWeightUUID.reserveCapacity(dedupWaists.count)
+            for ws in dedupWaists {
+                // Exact externalUUID match first in O(1) (supports Tare and legacy Poise attached waist records).
+                if let ext = ws.externalUUID, let exactW = weightsByExt[ext] {
+                    waistForWeightUUID[exactW.uuid] = ws
+                    continue
+                }
+                let day = cal.startOfDay(for: ws.startDate)
+                if let dayWeights = weightsByDay[day],
+                   let nearest = dayWeights.min(by: { abs($0.epoch - ws.epoch) < abs($1.epoch - ws.epoch) }),
+                   waistForWeightUUID[nearest.uuid] == nil {
+                    waistForWeightUUID[nearest.uuid] = ws
+                }
+            }
+
+            var rows: [HealthWeighIn] = []
+            rows.reserveCapacity(weights.count + pending.count)
+            var seenExtIDs: Set<String> = []
+            var sourceAccum: [String: (weights: Int, fats: Int, waists: Int, earliest: Date, latest: Date)] = [:]
+            var externalFatPairsBySource: [String: [(weightKg: Double, fatPercent: Double)]] = [:]
+            var latestExtFat: ExternalFatReference?
+
+            for w in weights {
+                let isOwn = w.sourceBundleID == ownBundleID
+                let extID = w.externalUUID
+                if let extID { seenExtIDs.insert(extID) }
+
+                let kg = w.value
+                let fatSample = Self.matchSample(for: w, in: fatIdx)
+                let bmiSample = Self.matchSample(for: w, in: bmiIdx)
+                let leanSample = Self.matchSample(for: w, in: leanIdx)
+                let waistSample = waistForWeightUUID[w.uuid]
+
+                let fatPct = fatSample?.value
+                let bmiVal = bmiSample?.value
+                let leanVal = leanSample?.value
+                let waistVal = waistSample?.value
+
+                var ownedUUIDs: [UUID] = []
+                if isOwn {
+                    ownedUUIDs.reserveCapacity(5)
+                    ownedUUIDs.append(w.uuid)
+                    if let s = fatSample, s.sourceBundleID == ownBundleID { ownedUUIDs.append(s.uuid) }
+                    if let s = bmiSample, s.sourceBundleID == ownBundleID { ownedUUIDs.append(s.uuid) }
+                    if let s = leanSample, s.sourceBundleID == ownBundleID { ownedUUIDs.append(s.uuid) }
+                    if let s = waistSample, s.sourceBundleID == ownBundleID { ownedUUIDs.append(s.uuid) }
+                }
+
+                rows.append(HealthWeighIn(
+                    id: w.uuid,
+                    date: w.startDate,
+                    weightKg: kg,
+                    bodyFatPercent: fatPct,
+                    bmi: bmiVal,
+                    leanMassKg: leanVal,
+                    waistCm: waistVal,
+                    sourceName: w.sourceName,
+                    isOwnedByTare: isOwn,
+                    capturedInBackground: extID.map { bgSet.contains($0) } ?? false,
+                    ownedSampleUUIDs: ownedUUIDs,
+                    externalUUID: extID
+                ))
+
+                if var acc = sourceAccum[w.sourceName] {
+                    acc.weights += 1
+                    if fatPct != nil { acc.fats += 1 }
+                    if waistVal != nil { acc.waists += 1 }
+                    if w.startDate < acc.earliest { acc.earliest = w.startDate }
+                    if w.startDate > acc.latest { acc.latest = w.startDate }
+                    sourceAccum[w.sourceName] = acc
+                } else {
+                    sourceAccum[w.sourceName] = (1, fatPct != nil ? 1 : 0, waistVal != nil ? 1 : 0, w.startDate, w.startDate)
+                }
+
+                if !isOwn, let fatPct {
+                    externalFatPairsBySource[w.sourceName, default: []].append((kg, fatPct))
+                    if latestExtFat == nil {
+                        latestExtFat = ExternalFatReference(
+                            sourceName: w.sourceName,
+                            date: w.startDate,
+                            weightKg: kg,
+                            fatPercent: fatPct
+                        )
+                    }
+                }
+            }
+
+            // Fit personal on-device OLS curve on the richest external source (e.g. multi-year history -> R²=0.9988, MAE=0.02%).
+            let fittedBaseline: LearnedBaseline? = externalFatPairsBySource
+                .sorted { $0.value.count > $1.value.count }
+                .first
+                .flatMap { BodyComposition.fitLearnedBaseline(sourceName: $0.key, samples: $0.value, heightCm: heightCm) }
+
+            let nowEpoch = Date().timeIntervalSince1970
+            let stillPending = pending.filter { p in
+                !seenExtIDs.contains(p.externalUUID) && (nowEpoch - p.date.timeIntervalSince1970) < 600
+            }
+
+            for p in stillPending {
+                rows.append(HealthWeighIn(
+                    id: p.id,
+                    date: p.date,
+                    weightKg: p.weightKg,
+                    bodyFatPercent: p.bodyFatPercent,
+                    bmi: p.bmi,
+                    leanMassKg: p.leanMassKg,
+                    waistCm: p.waistCm,
+                    sourceName: BulkheadVessel.tare.displayName,
+                    isOwnedByTare: true,
+                    capturedInBackground: p.capturedInBackground,
+                    ownedSampleUUIDs: [],
+                    externalUUID: p.externalUUID
+                ))
+            }
+
+            rows.sort { $0.date > $1.date }
+
+            let sourceStats = sourceAccum
+                .map { HealthSourceStats(name: $0.key, weightCount: $0.value.weights, fatCount: $0.value.fats, waistCount: $0.value.waists, earliestDate: $0.value.earliest, latestDate: $0.value.latest) }
+                .sorted { $0.weightCount > $1.weightCount }
+
+            let audit = HealthArchiveAudit(
+                totalWeighIns: rows.count,
+                totalWaistRecords: dedupWaists.count,
+                earliestDate: rows.last?.date,
+                latestDate: rows.first?.date,
+                sources: sourceStats,
+                latestExternalFat: latestExtFat,
+                fittedBaseline: fittedBaseline
+            )
+            return (rows, audit, stillPending, latestExtFat)
+        }.value
+
+        if computed.stillPending != pending {
+            savePending(computed.stillPending)
         }
-        savePending(stillPending)
-
-        for p in stillPending {
-            rows.append(HealthWeighIn(
-                id: p.id,
-                date: p.date,
-                weightKg: p.weightKg,
-                bodyFatPercent: p.bodyFatPercent,
-                bmi: p.bmi,
-                leanMassKg: p.leanMassKg,
-                waistCm: p.waistCm,
-                sourceName: BulkheadVessel.tare.displayName,
-                isOwnedByTare: true,
-                capturedInBackground: p.capturedInBackground,
-                ownedSampleUUIDs: [],
-                externalUUID: p.externalUUID
-            ))
-        }
-
-        rows.sort { $0.date > $1.date }
-        saveCachedExternalFat(latestExtFat)
-
-        let sourceStats = sourceAccum
-            .map { HealthSourceStats(name: $0.key, weightCount: $0.value.weights, fatCount: $0.value.fats, waistCount: $0.value.waists, earliestDate: $0.value.earliest, latestDate: $0.value.latest) }
-            .sorted { $0.weightCount > $1.weightCount }
-
-        let audit = HealthArchiveAudit(
-            totalWeighIns: rows.count,
-            totalWaistRecords: dedupWaists.count,
-            earliestDate: rows.last?.date,
-            latestDate: rows.first?.date,
-            sources: sourceStats,
-            latestExternalFat: latestExtFat,
-            fittedBaseline: fittedBaseline
-        )
-        return (rows, audit)
+        saveCachedExternalFat(computed.latestExtFat)
+        return (computed.rows, computed.audit)
     }
 
     // MARK: - Atomic Delete
@@ -734,6 +805,41 @@ final class HealthRepository: @unchecked Sendable {
             let sort = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: false)
             let query = HKSampleQuery(sampleType: type, predicate: nil, limit: limit, sortDescriptors: [sort]) { _, results, _ in
                 cont.resume(returning: (results as? [HKQuantitySample]) ?? [])
+            }
+            store.execute(query)
+        }
+    }
+
+    /// Extracts Sendable value structs directly inside HealthKit's background callback queue
+    /// so thousands of Obj-C HKQuantitySample objects never bridge repeatedly during archive joins.
+    private func queryRawSamples(
+        type: HKQuantityType,
+        unit: HKUnit,
+        scale: Double,
+        limit: Int
+    ) async -> [RawQuantitySample] {
+        await withCheckedContinuation { cont in
+            let sort = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: false)
+            let query = HKSampleQuery(sampleType: type, predicate: nil, limit: limit, sortDescriptors: [sort]) { _, results, _ in
+                guard let samples = results as? [HKQuantitySample], !samples.isEmpty else {
+                    cont.resume(returning: [])
+                    return
+                }
+                var raw: [RawQuantitySample] = []
+                raw.reserveCapacity(samples.count)
+                for s in samples {
+                    let src = s.sourceRevision.source
+                    raw.append(RawQuantitySample(
+                        uuid: s.uuid,
+                        startDate: s.startDate,
+                        epoch: s.startDate.timeIntervalSince1970,
+                        value: s.quantity.doubleValue(for: unit) * scale,
+                        sourceName: src.name,
+                        sourceBundleID: src.bundleIdentifier,
+                        externalUUID: s.metadata?[HKMetadataKeyExternalUUID] as? String
+                    ))
+                }
+                cont.resume(returning: raw)
             }
             store.execute(query)
         }

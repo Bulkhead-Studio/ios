@@ -17,6 +17,9 @@ public struct VernierDialScale: Equatable, Hashable, Sendable {
     public let majorStride: Int
     public let halfStride: Int?
     public let precision: Int
+    private let precisionFactor: Double
+    private let majorInterval: Double
+    private let halfInterval: Double?
 
     public init(
         range: ClosedRange<Double>,
@@ -36,11 +39,11 @@ public struct VernierDialScale: Equatable, Hashable, Sendable {
         } else {
             self.halfStride = nil
         }
-        if let precision {
-            self.precision = max(0, precision)
-        } else {
-            self.precision = Self.inferredPrecision(for: safeStep)
-        }
+        let resolvedPrecision = precision.map { max(0, $0) } ?? Self.inferredPrecision(for: safeStep)
+        self.precision = resolvedPrecision
+        self.precisionFactor = pow(10.0, Double(resolvedPrecision))
+        self.majorInterval = safeStep * Double(self.majorStride)
+        self.halfInterval = self.halfStride.map { safeStep * Double($0) }
     }
 
     public var stepCount: Int {
@@ -62,15 +65,11 @@ public struct VernierDialScale: Equatable, Hashable, Sendable {
 
     public func tickKind(forStep index: Int) -> VernierTickKind {
         let val = value(forStep: index)
-        let majorInterval = step * Double(majorStride)
         if isAligned(val, to: majorInterval) {
             return .major
         }
-        if let halfStride {
-            let halfInterval = step * Double(halfStride)
-            if isAligned(val, to: halfInterval) {
-                return .half
-            }
+        if let halfInterval, isAligned(val, to: halfInterval) {
+            return .half
         }
         return .minor
     }
@@ -100,8 +99,7 @@ public struct VernierDialScale: Equatable, Hashable, Sendable {
     }
 
     private func roundToPrecision(_ value: Double) -> Double {
-        let factor = pow(10.0, Double(precision))
-        let rounded = (value * factor).rounded() / factor
+        let rounded = (value * precisionFactor).rounded() / precisionFactor
         return rounded == 0 ? 0.0 : rounded
     }
 
@@ -356,6 +354,7 @@ public struct BulkheadVernierDial: View {
 
     private var rulerTrack: some View {
         let horizontalInset = max(0, (trackWidth - tickSpacing) / 2.0)
+        let activeCenter = scrolledStep ?? scale.stepIndex(for: value)
 
         return ZStack {
             if trackWidth > 0 {
@@ -363,9 +362,18 @@ public struct BulkheadVernierDial: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(spacing: 0) {
                             ForEach(0...scale.stepCount, id: \.self) { stepIdx in
-                                tickCell(for: stepIdx)
-                                    .frame(width: tickSpacing, height: trackHeight)
-                                    .id(stepIdx)
+                                let kind = scale.tickKind(forStep: stepIdx)
+                                VernierTickCell(
+                                    kind: kind,
+                                    majorLabel: kind == .major ? scale.majorTickLabel(forStep: stepIdx) : nil,
+                                    isCentered: activeCenter == stepIdx,
+                                    isHero: style == .hero,
+                                    isDark: colorScheme == .dark,
+                                    tint: tint
+                                )
+                                .equatable()
+                                .frame(width: tickSpacing, height: trackHeight)
+                                .id(stepIdx)
                             }
                         }
                         .scrollTargetLayout()
@@ -447,33 +455,39 @@ public struct BulkheadVernierDial: View {
                 )
         )
     }
+}
 
-    @ViewBuilder
-    private func tickCell(for stepIdx: Int) -> some View {
-        let kind = scale.tickKind(forStep: stepIdx)
-        let isCentered = (scrolledStep ?? scale.stepIndex(for: value)) == stepIdx
+private struct VernierTickCell: View, Equatable {
+    let kind: VernierTickKind
+    let majorLabel: String?
+    let isCentered: Bool
+    let isHero: Bool
+    let isDark: Bool
+    let tint: Color
+
+    var body: some View {
         let barHeight: CGFloat = {
-            switch (style, kind) {
-            case (.hero, .major): return 26
-            case (.hero, .half): return 18
-            case (.hero, .minor): return 11
-            case (.compact, .major): return 20
-            case (.compact, .half): return 14
-            case (.compact, .minor): return 8
+            switch (isHero, kind) {
+            case (true, .major): return 26
+            case (true, .half): return 18
+            case (true, .minor): return 11
+            case (false, .major): return 20
+            case (false, .half): return 14
+            case (false, .minor): return 8
             }
         }()
         let barWidth: CGFloat = kind == .major ? 1.8 : 1.1
         let barColor: Color = {
             if isCentered { return tint }
             switch kind {
-            case .major: return Color.primary.opacity(colorScheme == .dark ? 0.62 : 0.52)
-            case .half: return Color.primary.opacity(colorScheme == .dark ? 0.34 : 0.28)
-            case .minor: return Color.primary.opacity(colorScheme == .dark ? 0.18 : 0.16)
+            case .major: return Color.primary.opacity(isDark ? 0.62 : 0.52)
+            case .half: return Color.primary.opacity(isDark ? 0.34 : 0.28)
+            case .minor: return Color.primary.opacity(isDark ? 0.18 : 0.16)
             }
         }()
 
         VStack(spacing: 0) {
-            Spacer(minLength: style == .hero ? 12 : 8)
+            Spacer(minLength: isHero ? 12 : 8)
 
             Capsule()
                 .fill(barColor)
@@ -482,13 +496,13 @@ public struct BulkheadVernierDial: View {
             Spacer(minLength: 0)
         }
         .overlay(alignment: .bottom) {
-            if kind == .major {
-                Text(scale.majorTickLabel(forStep: stepIdx))
-                    .font(.system(size: style == .hero ? 10.5 : 9.5, weight: isCentered ? .bold : .medium, design: .rounded))
+            if let majorLabel {
+                Text(majorLabel)
+                    .font(.system(size: isHero ? 10.5 : 9.5, weight: isCentered ? .bold : .medium, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(isCentered ? tint : Color.secondary.opacity(0.75))
                     .fixedSize()
-                    .padding(.bottom, style == .hero ? 5 : 3)
+                    .padding(.bottom, isHero ? 5 : 3)
             }
         }
     }

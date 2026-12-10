@@ -30,20 +30,14 @@ struct GoalEditorSheet: View {
     @State private var startDate: Date = Calendar.current.startOfDay(for: Date())
     @State private var phasePreference: GoalPhasePreference = .auto
     @State private var maintenanceBandKg: Double = WeightGoal.defaultMaintenanceBandKg
+    @State private var referenceStartWeightKg: Double = 75.0
 
-    private var referenceStartWeightKg: Double {
-        let cal = Calendar.current
-        let startDay = cal.startOfDay(for: startDate)
-        let analysis = MetricTrendEngine.analyze(engine.weighIns, metric: .weight, calendar: cal)
-        if let onOrBefore = analysis.dailyPoints.last(where: { $0.date <= startDay }),
-           let gap = cal.dateComponents([.day], from: onOrBefore.date, to: startDay).day,
-           gap <= 14 {
-            return onOrBefore.rollingAverage
-        }
-        if let onOrAfter = analysis.dailyPoints.first(where: { $0.date >= startDay }) {
-            return onOrAfter.rollingAverage
-        }
-        return analysis.latestPoint?.rollingAverage ?? engine.latestWeighIn?.weightKg ?? targetWeightKg
+    private func refreshReferenceStartWeight() {
+        let analysis = engine.trendAnalysis(for: .weight)
+        referenceStartWeightKg = analysis.anchorPoint(near: startDate, maxLookbackDays: 14)?.rollingAverage
+            ?? analysis.latestPoint?.rollingAverage
+            ?? engine.latestWeighIn?.weightKg
+            ?? targetWeightKg
     }
 
     private var draftGoal: WeightGoal {
@@ -200,6 +194,10 @@ struct GoalEditorSheet: View {
                     phasePreference = .auto
                     maintenanceBandKg = WeightGoal.defaultMaintenanceBandKg
                 }
+                refreshReferenceStartWeight()
+            }
+            .onChange(of: startDate) { _, _ in
+                refreshReferenceStartWeight()
             }
         }
     }

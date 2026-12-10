@@ -20,6 +20,7 @@ struct HistorySheet: View {
     var onOpenSettings: (() -> Void)?
 
     @State private var selectedFilter: Filter = .all
+    @State private var cachedFilteredWeighIns: [HealthWeighIn] = []
     @State private var readOnlyNotice: String?
     @State private var attachTarget: HealthWeighIn?
     @State private var showLogSheet = false
@@ -31,14 +32,14 @@ struct HistorySheet: View {
         self.onOpenSettings = onOpenSettings
     }
 
-    private var filteredWeighIns: [HealthWeighIn] {
+    private func refreshFilteredWeighIns() {
         switch selectedFilter {
         case .all:
-            return engine.weighIns
+            cachedFilteredWeighIns = engine.weighIns
         case .tare:
-            return engine.weighIns.filter(\.isOwnedByTare)
+            cachedFilteredWeighIns = engine.weighIns.filter(\.isOwnedByTare)
         case .waist:
-            return engine.weighIns.filter { $0.waistCm != nil }
+            cachedFilteredWeighIns = engine.weighIns.filter { $0.waistCm != nil }
         }
     }
 
@@ -161,7 +162,7 @@ struct HistorySheet: View {
                 }
 
                 Section {
-                    if filteredWeighIns.isEmpty {
+                    if cachedFilteredWeighIns.isEmpty {
                         ContentUnavailableView(
                             selectedFilter == .all ? "No Weigh-Ins Yet" : "No \(selectedFilter.rawValue) Entries",
                             systemImage: selectedFilter == .waist ? "ruler" : "scalemass",
@@ -173,14 +174,14 @@ struct HistorySheet: View {
                         )
                         .listRowBackground(Color.clear)
                     } else {
-                        ForEach(filteredWeighIns) { item in
+                        ForEach(cachedFilteredWeighIns) { item in
                             Button {
                                 attachTarget = item
                             } label: {
                                 HStack(spacing: 12) {
                                     VStack(alignment: .leading, spacing: 3) {
                                         HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                            Text(item.weightKg, format: .number.precision(.fractionLength(2)))
+                                            Text(String(format: "%.2f", item.weightKg))
                                                 .font(.system(size: 17, weight: .semibold, design: .rounded))
                                                 .monospacedDigit()
                                                 .foregroundStyle(.primary)
@@ -249,7 +250,7 @@ struct HistorySheet: View {
                     }
                 } header: {
                     HStack {
-                        Text("\(filteredWeighIns.count) Entries")
+                        Text("\(cachedFilteredWeighIns.count) Entries")
                         Spacer()
                         Text("Tap to attach Waist")
                             .textCase(nil)
@@ -257,6 +258,9 @@ struct HistorySheet: View {
                     }
                 }
             }
+            .onAppear { refreshFilteredWeighIns() }
+            .onChange(of: engine.archiveVersion) { _, _ in refreshFilteredWeighIns() }
+            .onChange(of: selectedFilter) { _, _ in refreshFilteredWeighIns() }
             .navigationTitle("History")
             .navigationBarTitleDisplayMode(isEmbeddedTab ? .large : .inline)
             .refreshable {
