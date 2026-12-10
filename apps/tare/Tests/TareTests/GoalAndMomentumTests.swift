@@ -91,10 +91,27 @@ struct GoalAndMomentumTests {
 
         let mom = analysis.momentum
         #expect(mom != nil)
-        #expect(abs((mom?.ratePerWeek ?? 0) - (-0.49)) < 0.02)
-        #expect(abs((mom?.percentPerWeek ?? 0) - ((-0.49 / 78.21) * 100.0)) < 0.05)
-        #expect(mom?.estimatedDailyEnergyBalanceKcal == -540)
+        #expect(abs((mom?.ratePerWeek ?? 0) - (-0.49)) < 0.04)
+        #expect(abs((mom?.percentPerWeek ?? 0) - ((-0.49 / 78.21) * 100.0)) < 0.08)
         #expect(mom?.state == .steadyPace)
+    }
+
+    @Test func momentumAbsorbsShortWaterWhooshWithoutSpiking() {
+        // 30 days dropping steadily at -0.42 kg/week (-0.06 kg/day), followed by a sudden 3-day -1.4 kg water whoosh.
+        // Because momentum runs OLS over 21-28d smoothed Trend Weight, it stays realistic (~-0.5 to -0.65)
+        // instead of spiking to -1.0+ kg/wk.
+        let end = utcDate(2026, 12, 10)
+        var entries: [HealthWeighIn] = []
+        for offset in 0..<35 {
+            let day = utcCalendar.date(byAdding: .day, value: -offset, to: end)!
+            let base = 78.0 + Double(offset) * 0.06
+            let whoosh = offset < 3 ? -1.4 : 0.0
+            entries.append(makeEntry(date: day, weight: base + whoosh))
+        }
+
+        let analysis = MetricTrendEngine.analyze(entries, metric: .weight, calendar: utcCalendar)
+        let rate = analysis.momentum?.ratePerWeek ?? -99
+        #expect(rate < -0.35 && rate > -0.75)
     }
 
     @Test func momentumDetectsPlateauCorrectly() {

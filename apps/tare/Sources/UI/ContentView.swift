@@ -1,8 +1,9 @@
-// ContentView.swift — Native iOS 26/27 3-tab Liquid Glass root (Scale · Trends · History) + Hero Weight Dial & Onboarding.
-// INVARIANT: Liquid Glass stays on hero dial, trend card, bottom TabView, and floating chrome; static timestamps only.
-// WHY: Gives Scale, period-aware Trends/Momentum/Goals, and Apple Health History thumb-zone uniformity across Bulkhead iOS.
+// ContentView.swift — Native iOS 26/27 3-tab Liquid Glass root (Scale · Trends · History) + Iconic Hero Dial & Compact Glance Strip.
+// INVARIANT: Zero duplicate chart UI on Scale tab (BPINP); Liquid Glass stays on hero dial, glance strip, bottom TabView, and floating chrome.
+// WHY: Gives Scale an unobstructed hardware readout with a 1-tap glance bridge to Trends, plus haptic & crisp crossfade tab transitions.
 
 import BulkheadUI
+import Charts
 import SwiftUI
 
 enum TareTab: String, Hashable {
@@ -25,27 +26,22 @@ struct ContentView: View {
     @State private var showHeldSheet = false
     @State private var showWelcomeSheet = false
 
-    @State private var selectedMetric: ChartMetric = .weight
-    @State private var selectedRange: TrendRange = .month
-    @State private var scrubbedBucket: TrendBucket?
-    @State private var cachedWeightTrendKg: Double?
-    @State private var cachedWeightDirection: TrendDirection = .steady
+    @State private var cachedWeightAnalysis: MetricTrendAnalysis = MetricTrendEngine.analyze([], metric: .weight)
     @State private var cachedGoalProgress: GoalProgressSummary?
+    @State private var cachedSparklinePoints: [MetricTrendPoint] = []
 
-    private func refreshWeightTrend() {
+    private func refreshWeightSummary() {
         let analysis = MetricTrendEngine.analyze(engine.weighIns, metric: .weight)
-        cachedWeightTrendKg = analysis.dailyPoints.count >= 2 ? analysis.latestPoint?.rollingAverage : nil
-        cachedWeightDirection = analysis.overallDirection
+        cachedWeightAnalysis = analysis
         cachedGoalProgress = WeightGoalEngine.evaluate(goal: engine.weightGoal, analysis: analysis)
+        cachedSparklinePoints = analysis.window(for: .thirtyDays).points
     }
 
     private var displayedWeight: Double? {
-        if let s = scrubbedBucket { return s.weightKg }
-        return engine.liveWeightKg ?? engine.latestWeighIn?.weightKg
+        engine.liveWeightKg ?? engine.latestWeighIn?.weightKg
     }
 
     private var displayedBodyFat: Double? {
-        if let s = scrubbedBucket { return s.bodyFatPercent }
         if engine.phase == .measuring, let w = engine.liveWeightKg {
             return BodyComposition.compute(weightKg: w, impedanceOhm: engine.liveImpedanceOhm, profile: engine.profile).bodyFatPercent
         }
@@ -53,7 +49,6 @@ struct ContentView: View {
     }
 
     private var displayedLeanMass: Double? {
-        if let s = scrubbedBucket { return s.leanMassKg }
         if engine.phase == .measuring, let w = engine.liveWeightKg {
             return BodyComposition.compute(weightKg: w, impedanceOhm: engine.liveImpedanceOhm, profile: engine.profile).leanBodyMassKg
         }
@@ -61,12 +56,10 @@ struct ContentView: View {
     }
 
     private var displayedWaist: Double? {
-        if let s = scrubbedBucket { return s.waistCm }
-        return engine.latestWeighIn?.waistCm ?? engine.weighIns.compactMap(\.waistCm).first
+        engine.latestWeighIn?.waistCm ?? engine.weighIns.compactMap(\.waistCm).first
     }
 
     private var displayedBMI: Double? {
-        if let s = scrubbedBucket { return s.bmi }
         if engine.phase == .measuring, let w = engine.liveWeightKg {
             return BodyComposition.compute(weightKg: w, impedanceOhm: engine.liveImpedanceOhm, profile: engine.profile).bmi
         }
@@ -74,12 +67,6 @@ struct ContentView: View {
     }
 
     private var displayedDateLabel: String? {
-        if let s = scrubbedBucket {
-            if s.isMonthlyBucket {
-                return "\(Self.monthYearFormatter.string(from: s.date)) avg"
-            }
-            return Self.formatCalmTimestamp(s.date)
-        }
         if engine.phase == .measuring { return nil }
         return engine.latestWeighIn.map { Self.formatCalmTimestamp($0.date) }
     }
@@ -128,6 +115,8 @@ struct ContentView: View {
         TabView(selection: $selectedTab) {
             Tab("Scale", systemImage: "scalemass.fill", value: TareTab.scale) {
                 scaleTabView
+                    .opacity(selectedTab == .scale ? 1 : 0.01)
+                    .animation(.easeOut(duration: 0.15), value: selectedTab)
             }
 
             Tab("Trends", systemImage: "chart.xyaxis.line", value: TareTab.trends) {
@@ -137,6 +126,8 @@ struct ContentView: View {
                     externalMetricSelection: $trendsMetric,
                     onOpenSettings: { showSettings = true }
                 )
+                .opacity(selectedTab == .trends ? 1 : 0.01)
+                .animation(.easeOut(duration: 0.15), value: selectedTab)
             }
 
             Tab("History", systemImage: "clock.arrow.circlepath", value: TareTab.history) {
@@ -144,14 +135,16 @@ struct ContentView: View {
                     isEmbeddedTab: true,
                     onOpenSettings: { showSettings = true }
                 )
+                .opacity(selectedTab == .history ? 1 : 0.01)
+                .animation(.easeOut(duration: 0.15), value: selectedTab)
             }
             .badge(engine.heldWeighIns.count)
         }
         .tint(BulkheadPalette.gaugeEmerald)
+        .sensoryFeedback(.selection, trigger: selectedTab)
         .sensoryFeedback(.success, trigger: engine.syncCount)
         .sensoryFeedback(.warning, trigger: engine.holdCount)
         .sensoryFeedback(.impact(flexibility: .soft), trigger: engine.phase == .measuring)
-        .sensoryFeedback(.selection, trigger: scrubbedBucket?.id)
         .sheet(isPresented: $showLogSheet) {
             LogMeasurementSheet()
                 .presentationDetents([.medium, .large])
@@ -183,20 +176,20 @@ struct ContentView: View {
             }
         }
         .onAppear {
-            refreshWeightTrend()
+            refreshWeightSummary()
             evaluateOnboardingPresentation()
         }
         .onChange(of: engine.weighIns) { _, _ in
-            refreshWeightTrend()
+            refreshWeightSummary()
         }
         .onChange(of: engine.weightGoal) { _, _ in
-            refreshWeightTrend()
+            refreshWeightSummary()
         }
         .task {
             if !TareRuntime.isRunningUnitTests {
                 await engine.bootstrapOnActive()
             }
-            refreshWeightTrend()
+            refreshWeightSummary()
             if engine.pendingOpenHeldSheet {
                 engine.pendingOpenHeldSheet = false
                 if !engine.heldWeighIns.isEmpty {
@@ -223,7 +216,7 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Scale Tab
+    // MARK: - Scale Tab (Clean Instrument + Compact Glance Strip)
 
     private var scaleTabView: some View {
         ZStack {
@@ -237,47 +230,34 @@ struct ContentView: View {
 
                 if let newestHeld = engine.heldWeighIns.first {
                     heldReviewPill(newest: newestHeld, count: engine.heldWeighIns.count)
-                        .padding(.top, 8)
+                        .padding(.top, 10)
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
 
-                Spacer(minLength: 8)
+                Spacer(minLength: 16)
 
                 heroDial
 
                 secondaryMetrics
-                    .padding(.top, 16)
+                    .padding(.top, 26)
 
-                Spacer(minLength: 10)
+                Spacer(minLength: 16)
 
                 if !engine.isPaired {
                     pairCTA
                         .padding(.horizontal, 24)
-                        .padding(.bottom, 10)
+                        .padding(.bottom, 12)
                 }
 
-                TrendChartCard(
-                    weighIns: engine.weighIns,
-                    audit: engine.audit,
-                    accentColor: accentColor,
-                    goal: engine.weightGoal,
-                    selectedMetric: $selectedMetric,
-                    selectedRange: $selectedRange,
-                    scrubbedBucket: $scrubbedBucket,
-                    onOpenHistory: { selectedTab = .history },
-                    onOpenTrends: {
-                        trendsMetric = selectedMetric
-                        selectedTab = .trends
-                    }
-                )
-                .padding(.horizontal, 18)
-                .padding(.bottom, 10)
+                if !engine.weighIns.isEmpty {
+                    glanceStrip
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 16)
+                }
             }
         }
         .animation(.spring(duration: 0.45, bounce: 0.22), value: engine.phase)
         .animation(.spring(duration: 0.35, bounce: 0.2), value: engine.heldWeighIns.count)
-        .animation(.spring(duration: 0.3, bounce: 0.15), value: selectedRange)
-        .animation(.spring(duration: 0.3, bounce: 0.15), value: selectedMetric)
     }
 
     // MARK: - Ambient Refraction Backdrop
@@ -357,20 +337,23 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Hero Liquid Glass Weight Dial
+    // MARK: - Iconic Hero Liquid Glass Weight Dial
 
     private var heroDial: some View {
-        ZStack {
+        let trendKg = cachedWeightAnalysis.dailyPoints.count >= 2 ? cachedWeightAnalysis.latestPoint?.rollingAverage : nil
+        let direction = cachedWeightAnalysis.overallDirection
+
+        return ZStack {
             Circle()
                 .strokeBorder(accentColor.opacity(engine.phase == .measuring ? 0.50 : 0.16), lineWidth: 2)
-                .frame(width: 224, height: 224)
+                .frame(width: 248, height: 248)
                 .scaleEffect(engine.phase == .measuring ? 1.035 : 1.0)
 
-            VStack(spacing: 5) {
+            VStack(spacing: 6) {
                 if let weight = displayedWeight {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Text(weight, format: .number.precision(.fractionLength(2)))
-                            .font(.system(size: 52, weight: .bold, design: .rounded))
+                            .font(.system(size: 56, weight: .bold, design: .rounded))
                             .monospacedDigit()
                             .lineLimit(1)
                             .minimumScaleFactor(0.80)
@@ -378,24 +361,24 @@ struct ContentView: View {
                             .foregroundStyle(.primary)
 
                         Text("kg")
-                            .font(.system(size: 17, weight: .semibold, design: .rounded))
+                            .font(.system(size: 18, weight: .semibold, design: .rounded))
                             .foregroundStyle(.secondary)
                     }
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, 18)
 
                     if engine.phase == .measuring {
                         Image(systemName: "waveform.path.ecg")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(.cyan)
                             .symbolEffect(.variableColor.iterative)
                     } else {
                         HStack(spacing: 8) {
-                            if scrubbedBucket == nil, let delta = engine.latestDeltaKg {
+                            if let delta = engine.latestDeltaKg {
                                 HStack(spacing: 2) {
                                     Image(systemName: delta <= 0 ? "arrow.down.right" : "arrow.up.right")
-                                        .font(.system(size: 10, weight: .bold))
+                                        .font(.system(size: 10.5, weight: .bold))
                                     Text(abs(delta), format: .number.precision(.fractionLength(2)))
-                                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                                         .monospacedDigit()
                                 }
                                 .foregroundStyle(heroDeltaColor(for: delta))
@@ -403,37 +386,37 @@ struct ContentView: View {
 
                             if let label = displayedDateLabel {
                                 Text(label)
-                                    .font(.system(size: 12, weight: .medium, design: .rounded))
+                                    .font(.system(size: 12.5, weight: .medium, design: .rounded))
                                     .foregroundStyle(.secondary)
                             }
                         }
 
-                        if scrubbedBucket == nil, let trendKg = cachedWeightTrendKg {
+                        if let trendKg {
                             let trendColor = ChartMetric.weight.trendLineColor(for: colorScheme)
                             HStack(spacing: 5) {
-                                Image(systemName: cachedWeightDirection.chartTrendSymbol)
-                                    .font(.system(size: 10.5, weight: .bold))
+                                Image(systemName: direction.chartTrendSymbol)
+                                    .font(.system(size: 11, weight: .bold))
                                     .foregroundStyle(trendColor)
                                 Text("Trend \(ChartMetric.weight.formattedValue(trendKg))")
-                                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                                     .monospacedDigit()
                                     .foregroundStyle(trendColor)
                             }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(trendColor.opacity(colorScheme == .dark ? 0.14 : 0.10), in: Capsule())
-                            .padding(.top, 3)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 4.5)
+                            .background(trendColor.opacity(colorScheme == .dark ? 0.15 : 0.10), in: Capsule())
+                            .padding(.top, 4)
                         }
                     }
                 } else {
                     Image(systemName: "scalemass.fill")
-                        .font(.system(size: 44, weight: .light))
+                        .font(.system(size: 48, weight: .light))
                         .foregroundStyle(accentColor)
                         .symbolEffect(.breathe, isActive: engine.phase == .pairing || engine.phase == .armed)
                 }
             }
         }
-        .frame(width: 242, height: 242)
+        .frame(width: 266, height: 266)
         .glassEffect(.regular.tint(accentColor.opacity(0.08)).interactive(), in: .circle)
         .contentShape(Circle())
         .onTapGesture {
@@ -454,13 +437,120 @@ struct ContentView: View {
         return .secondary
     }
 
+    // MARK: - Compact Glance Strip (BPINP Replacement for Duplicate Home Chart)
+
+    private var glanceStrip: some View {
+        let trendTint = ChartMetric.weight.trendLineColor(for: colorScheme)
+
+        return Button {
+            trendsMetric = .weight
+            selectedTab = .trends
+        } label: {
+            HStack(spacing: 12) {
+                // Left: Goal Progress or 30D Change
+                if let gp = cachedGoalProgress {
+                    let phaseColor: Color = switch gp.resolvedPhase {
+                    case .cutting: BulkheadPalette.gaugeEmerald
+                    case .bulking: Color(red: 0.28, green: 0.56, blue: 0.94)
+                    case .maintenance: BulkheadPalette.marineBrass
+                    }
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "target")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(phaseColor)
+
+                            if let frac = gp.progressFraction {
+                                Text("\(Int((frac * 100).rounded()))%")
+                                    .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.primary)
+
+                                Text(gp.isGoalReached ? "Reached" : String(format: "%.1f kg left", abs(gp.remainingKg)))
+                                    .font(.system(size: 12, weight: .medium, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            } else {
+                                Text(gp.isWithinMaintenanceBand ? "In Band" : String(format: "%+.1f kg", -gp.remainingKg))
+                                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(gp.isWithinMaintenanceBand ? BulkheadPalette.gaugeEmerald : BulkheadPalette.marineBrass)
+                            }
+                        }
+
+                        if let frac = gp.progressFraction {
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    Capsule()
+                                        .fill(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08))
+                                    Capsule()
+                                        .fill(phaseColor)
+                                        .frame(width: max(6, geo.size.width * frac))
+                                }
+                            }
+                            .frame(height: 4)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else if let delta30 = cachedWeightAnalysis.thirtyDayDelta?.delta {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("30D")
+                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(.tertiary)
+                        Text(ChartMetric.weight.formattedSignedDelta(delta30))
+                            .font(.system(size: 15, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.primary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                Rectangle()
+                    .fill(Color.primary.opacity(0.10))
+                    .frame(width: 1, height: 28)
+
+                // Right: Smoothed Weekly Pace + Mini 30D Sparkline
+                HStack(spacing: 10) {
+                    if let mom = cachedWeightAnalysis.momentum {
+                        VStack(alignment: .trailing, spacing: 1) {
+                            Text(ChartMetric.weight.formattedWeeklyRate(mom.ratePerWeek))
+                                .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(.primary)
+                            Text(mom.state.label)
+                                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if cachedSparklinePoints.count >= 2 {
+                        GlanceMiniSparkline(points: cachedSparklinePoints, tint: trendTint)
+                            .frame(width: 52, height: 24)
+                    }
+
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .accessibilityLabel("Open Weight Trends")
+    }
+
     // MARK: - Unambiguous Secondary Metrics
 
     private var secondaryMetrics: some View {
         HStack(spacing: 28) {
             if let fat = displayedBodyFat {
                 metricColumn(
-                    icon: "percent",
+                    icon: engine.profile.smartBodyFatEnabled ? "sparkles" : "percent",
                     label: "Body Fat",
                     value: String(format: "%.1f%%", fat),
                     tint: BulkheadPalette.marineBrass,
@@ -496,7 +586,7 @@ struct ContentView: View {
                 )
             }
         }
-        .frame(minHeight: 40)
+        .frame(minHeight: 42)
     }
 
     private func metricColumn(icon: String, label: String, value: String, tint: Color, metric: ChartMetric) -> some View {
@@ -514,7 +604,7 @@ struct ContentView: View {
                         .foregroundStyle(.secondary)
                 }
                 Text(value)
-                    .font(.system(size: 18.5, weight: .semibold, design: .rounded))
+                    .font(.system(size: 19, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(.primary)
             }
@@ -595,12 +685,6 @@ struct ContentView: View {
         return fmt
     }()
 
-    private static let monthYearFormatter: DateFormatter = {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "MMM yyyy"
-        return fmt
-    }()
-
     static func formatCalmTimestamp(_ date: Date) -> String {
         let cal = Calendar.current
         if cal.isDateInToday(date) {
@@ -611,5 +695,33 @@ struct ContentView: View {
         }
         let fmt = cal.isDate(date, equalTo: Date(), toGranularity: .year) ? monthDayFormatter : monthDayYearFormatter
         return fmt.string(from: date)
+    }
+}
+
+private struct GlanceMiniSparkline: View {
+    let points: [MetricTrendPoint]
+    let tint: Color
+
+    var body: some View {
+        let vals = points.map(\.rollingAverage)
+        let lo = vals.min() ?? 0
+        let hi = vals.max() ?? 1
+        let pad = max((hi - lo) * 0.2, 0.15)
+        let domain = (lo - pad)...(hi + pad)
+
+        Chart(points) { pt in
+            LineMark(
+                x: .value("Date", pt.date),
+                y: .value("Trend", pt.rollingAverage)
+            )
+            .interpolationMethod(.monotone)
+            .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+            .foregroundStyle(tint)
+        }
+        .chartYScale(domain: domain)
+        .chartXAxis(.hidden)
+        .chartYAxis(.hidden)
+        .chartLegend(.hidden)
+        .allowsHitTesting(false)
     }
 }

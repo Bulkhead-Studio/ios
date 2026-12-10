@@ -223,43 +223,4 @@ struct BodyCompositionTests {
         let roundTripped = try JSONDecoder().decode(UserProfile.self, from: encoded)
         #expect(roundTripped == full)
     }
-
-    @Test func trendDownsampleFiltersMetricsAndAggregatesMonthlyAcrossLongSpans() {
-        let now = Date()
-        let cal = Calendar.current
-
-        // Build 60 synthetic entries spanning ~360 days (every 6 days), with Waist on every 5th entry.
-        let entries: [HealthWeighIn] = (0..<60).map { i in
-            let dt = cal.date(byAdding: .day, value: -(i * 6), to: now) ?? now
-            return HealthWeighIn(
-                id: UUID(),
-                date: dt,
-                weightKg: 75.0 + Double(i % 4) * 0.2,
-                bodyFatPercent: 16.0,
-                bmi: 23.1,
-                leanMassKg: 63.0,
-                waistCm: (i % 5 == 0) ? 81.0 : nil,
-                sourceName: i < 10 ? "Tare" : "Poise",
-                isOwnedByTare: i < 10,
-                capturedInBackground: false,
-                ownedSampleUUIDs: [],
-                externalUUID: nil
-            )
-        }
-
-        // All-time over 360 days and 60 entries triggers monthly bucketing.
-        let allWeight = TrendChartCard.downsample(entries, metric: .weight, for: .all)
-        #expect(allWeight.count >= 10 && allWeight.count <= 14)
-        #expect(allWeight.allSatisfy { $0.isMonthlyBucket })
-
-        // Waist metric only includes entries that have a waist measurement (12 total -> daily buckets, not monthly).
-        let allWaist = TrendChartCard.downsample(entries, metric: .waist, for: .all)
-        #expect(allWaist.count == 12)
-        #expect(allWaist.allSatisfy { $0.waistCm == 81.0 && !$0.isMonthlyBucket })
-
-        // 30D range includes only recent ~5 entries (days 0, 6, 12, 18, 24, 30).
-        let monthWeight = TrendChartCard.downsample(entries, metric: .weight, for: .month)
-        #expect(monthWeight.count >= 5 && monthWeight.count <= 6)
-        #expect(monthWeight.allSatisfy { !$0.isMonthlyBucket })
-    }
 }

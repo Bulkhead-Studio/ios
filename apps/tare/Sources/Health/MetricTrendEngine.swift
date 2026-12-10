@@ -296,7 +296,6 @@ enum MomentumState: String, Equatable, Sendable {
 struct MetricMomentum: Equatable, Sendable {
     let ratePerWeek: Double
     let percentPerWeek: Double?
-    let estimatedDailyEnergyBalanceKcal: Int?
     let priorRatePerWeek: Double?
     let state: MomentumState
     let spanDays: Int
@@ -588,8 +587,6 @@ struct MetricTrendAnalysis: Equatable, Sendable {
 enum MetricTrendEngine {
     static let standardPeriods = [3, 7, 14, 30, 90]
     static let maxWeeklyAveragesCount = 12
-    /// Standard energy equivalent of body-mass change (~7,700 kcal/kg -> ~1,100 kcal/day per kg/day).
-    static let kcalPerKgWeightChange = 7700.0
 
     static func analyze(
         _ weighIns: [HealthWeighIn],
@@ -772,7 +769,7 @@ enum MetricTrendEngine {
         return Array(chronological.reversed().prefix(maxWeeklyAveragesCount))
     }
 
-    // MARK: - Dieting Momentum (14–21d OLS Rate + Acceleration / Plateau)
+    // MARK: - Dieting Momentum (21–28d Smoothed Trend OLS Rate + Acceleration / Plateau)
 
     private static func computeMomentum(
         dailyPoints: [MetricTrendPoint],
@@ -780,26 +777,39 @@ enum MetricTrendEngine {
         metric: ChartMetric,
         calendar: Calendar
     ) -> MetricMomentum? {
-        guard dailyPoints.count >= 3 else { return nil }
+        guard dailyPoints.count >= 4 else { return nil }
 
-        let cutoff14 = calendar.startOfDay(for: calendar.date(byAdding: .day, value: -14, to: latest.date) ?? latest.date)
-        let recent14 = dailyPoints.filter { $0.date >= cutoff14 && $0.date <= latest.date }
+        // Prefer 21-day window of 7d-smoothed trend points (or 28d when sparse) so short-term water/glycogen
+        // swings never fabricate extreme rates; allow 14d only for brand-new histories (< 14d total span).
+        let cutoff21 = calendar.startOfDay(for: calendar.date(byAdding: .day, value: -21, to: latest.date) ?? latest.date)
+        let recent21 = dailyPoints.filter { $0.date >= cutoff21 && $0.date <= latest.date }
+        let span21 = recent21.first.flatMap { calendar.dateComponents([.day], from: $0.date, to: latest.date).day } ?? 0
+
+        let cutoff28 = calendar.startOfDay(for: calendar.date(byAdding: .day, value: -28, to: latest.date) ?? latest.date)
+        let recent28 = dailyPoints.filter { $0.date >= cutoff28 && $0.date <= latest.date }
+        let span28 = recent28.first.flatMap { calendar.dateComponents([.day], from: $0.date, to: latest.date).day } ?? 0
 
         let activeWindow: [MetricTrendPoint]
-        if recent14.count >= 4 {
-            activeWindow = recent14
+        let priorAnchorCutoff: Date
+        if recent21.count >= 6 && span21 >= 14 {
+            activeWindow = recent21
+            priorAnchorCutoff = cutoff21
+        } else if recent28.count >= 4 && span28 >= 14 {
+            activeWindow = recent28
+            priorAnchorCutoff = cutoff28
         } else {
-            let cutoff21 = calendar.startOfDay(for: calendar.date(byAdding: .day, value: -21, to: latest.date) ?? latest.date)
-            activeWindow = dailyPoints.filter { $0.date >= cutoff21 && $0.date <= latest.date }
+            let cutoff14 = calendar.startOfDay(for: calendar.date(byAdding: .day, value: -14, to: latest.date) ?? latest.date)
+            activeWindow = dailyPoints.filter { $0.date >= cutoff14 && $0.date <= latest.date }
+            priorAnchorCutoff = cutoff14
         }
 
-        guard activeWindow.count >= 3,
+        guard activeWindow.count >= 4,
               let firstDay = activeWindow.first?.date,
               let lastDay = activeWindow.last?.date else {
             return nil
         }
         let spanDays = calendar.dateComponents([.day], from: firstDay, to: lastDay).day ?? 0
-        guard spanDays >= 6, let slopePerDay = olsSlopePerDay(points: activeWindow) else {
+        guard spanDays >= 6, let slopePerDay = olsTrendSlopePerDay(points: activeWindow) else {
             return nil
         }
 
@@ -808,24 +818,15 @@ enum MetricTrendEngine {
             ? (ratePerWeek / latest.rollingAverage) * 100.0
             : nil
 
-        let estimatedKcal: Int?
-        if metric == .weight {
-            let rawKcal = (ratePerWeek * kcalPerKgWeightChange) / 7.0
-            let clamped = min(max(rawKcal, -2500.0), 2500.0)
-            estimatedKcal = Int((clamped / 10.0).rounded() * 10.0)
-        } else {
-            estimatedKcal = nil
-        }
-
-        // Prior 14-day window [-28d, -14d] for acceleration / slowing / plateau detection.
-        let cutoff28 = calendar.startOfDay(for: calendar.date(byAdding: .day, value: -28, to: latest.date) ?? latest.date)
-        let priorWindow = dailyPoints.filter { $0.date >= cutoff28 && $0.date <= cutoff14 }
+        // Prior 28-day smoothed trend window preceding activeWindow for acceleration / slowing / plateau detection.
+        let priorStart = calendar.startOfDay(for: calendar.date(byAdding: .day, value: -28, to: priorAnchorCutoff) ?? priorAnchorCutoff)
+        let priorWindow = dailyPoints.filter { $0.date >= priorStart && $0.date <= priorAnchorCutoff }
         let priorRatePerWeek: Double?
-        if priorWindow.count >= 3,
+        if priorWindow.count >= 4,
            let pFirst = priorWindow.first?.date,
            let pLast = priorWindow.last?.date,
-           (calendar.dateComponents([.day], from: pFirst, to: pLast).day ?? 0) >= 6,
-           let priorSlope = olsSlopePerDay(points: priorWindow) {
+           (calendar.dateComponents([.day], from: pFirst, to: pLast).day ?? 0) >= 10,
+           let priorSlope = olsTrendSlopePerDay(points: priorWindow) {
             priorRatePerWeek = priorSlope * 7.0
         } else {
             priorRatePerWeek = nil
@@ -841,7 +842,6 @@ enum MetricTrendEngine {
         return MetricMomentum(
             ratePerWeek: ratePerWeek,
             percentPerWeek: percentPerWeek,
-            estimatedDailyEnergyBalanceKcal: estimatedKcal,
             priorRatePerWeek: priorRatePerWeek,
             state: state,
             spanDays: spanDays,
@@ -849,10 +849,10 @@ enum MetricTrendEngine {
         )
     }
 
-    private static func olsSlopePerDay(points: [MetricTrendPoint]) -> Double? {
+    private static func olsTrendSlopePerDay(points: [MetricTrendPoint]) -> Double? {
         guard points.count >= 2, let origin = points.first?.date else { return nil }
         let xs = points.map { $0.date.timeIntervalSince(origin) / 86_400.0 }
-        let ys = points.map(\.rawValue)
+        let ys = points.map(\.rollingAverage)
         let n = Double(points.count)
         let meanX = xs.reduce(0, +) / n
         let meanY = ys.reduce(0, +) / n

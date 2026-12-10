@@ -560,8 +560,67 @@ private struct HealthProfileOverridesView: View {
             } footer: {
                 Text("Only needed if you prefer not to share Health Details with Tare.")
             }
+
+            if !eng.audit.sources.isEmpty {
+                Section {
+                    NavigationLink {
+                        HealthDataSourcesView()
+                    } label: {
+                        HStack {
+                            Label("Data Sources", systemImage: "heart.fill")
+                            Spacer()
+                            Text("\(eng.audit.totalWeighIns) records")
+                                .font(.system(.footnote, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                } header: {
+                    Text("Archive")
+                }
+            }
         }
         .navigationTitle("Apple Health Profile")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct HealthDataSourcesView: View {
+    @Environment(ScaleEngine.self) private var engine
+
+    private static let spanFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateStyle = .medium
+        fmt.timeStyle = .none
+        return fmt
+    }()
+
+    var body: some View {
+        List(engine.audit.sources) { src in
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(src.name)
+                        .font(.system(size: 15, weight: .semibold, design: .rounded))
+                    let start = Self.spanFormatter.string(from: src.earliestDate)
+                    let end = Self.spanFormatter.string(from: src.latestDate)
+                    Text(start == end ? start : "\(start) – \(end)")
+                        .font(.system(size: 12, design: .rounded))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text("\(src.weightCount) weight")
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                    Text("\(src.fatCount) fat · \(src.waistCount) waist")
+                        .font(.system(size: 11, design: .rounded))
+                        .foregroundStyle(src.fatCount > 0 ? Color.secondary : BulkheadPalette.marineBrass)
+                        .monospacedDigit()
+                }
+            }
+            .padding(.vertical, 2)
+        }
+        .navigationTitle("Data Sources")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

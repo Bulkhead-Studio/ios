@@ -373,6 +373,57 @@ final class HealthRepository: @unchecked Sendable {
         }
     }
 
+    /// Replaces only Tare-owned Body Fat % and Lean Mass samples for an existing weigh-in (Apple Health remains sole SoT).
+    func updateTareBodyComposition(bodyFatPercent: Double, leanMassKg: Double, for weighIn: HealthWeighIn) async -> Bool {
+        guard isAvailable, weighIn.isOwnedByTare,
+              (3.0...65.0).contains(bodyFatPercent), leanMassKg > 5.0,
+              let fatType = HKQuantityType.quantityType(forIdentifier: .bodyFatPercentage),
+              let leanType = HKQuantityType.quantityType(forIdentifier: .leanBodyMass) else {
+            return false
+        }
+
+        let uuidSet = Set(weighIn.ownedSampleUUIDs)
+        if !uuidSet.isEmpty {
+            let predicate = HKQuery.predicateForObjects(with: uuidSet)
+            for type in [fatType, leanType] {
+                let _: Int = await withCheckedContinuation { cont in
+                    store.deleteObjects(of: type, predicate: predicate) { success, deletedCount, _ in
+                        cont.resume(returning: success ? deletedCount : 0)
+                    }
+                }
+            }
+        }
+
+        var meta: [String: Any] = [HKMetadataKeyWasUserEntered: true]
+        if let ext = weighIn.externalUUID {
+            meta[HKMetadataKeyExternalUUID] = ext
+        }
+
+        let samples: [HKSample] = [
+            HKQuantitySample(
+                type: fatType,
+                quantity: HKQuantity(unit: .percent(), doubleValue: bodyFatPercent / 100.0),
+                start: weighIn.date,
+                end: weighIn.date,
+                metadata: meta
+            ),
+            HKQuantitySample(
+                type: leanType,
+                quantity: HKQuantity(unit: .gramUnit(with: .kilo), doubleValue: leanMassKg),
+                start: weighIn.date,
+                end: weighIn.date,
+                metadata: meta
+            )
+        ]
+
+        do {
+            try await store.save(samples)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     // MARK: - Single Source of Truth Read (Full History Back to Day 1)
 
     func fetchArchive(profile: UserProfile) async -> (entries: [HealthWeighIn], audit: HealthArchiveAudit) {

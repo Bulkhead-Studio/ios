@@ -43,8 +43,20 @@ struct LogMeasurementSheet: View {
     @State private var includeBodyFat = false
     @State private var bodyFatPercent: Double = 16.0
     @State private var includeWaistInManual = false
+    @State private var updateTareBodyFat = true
     @State private var date = Date()
     @State private var isSaving = false
+
+    private var liveSmartTapeEstimate: TapeBodyFatEstimate? {
+        guard engine.profile.smartBodyFatEnabled else { return nil }
+        return SmartBodyFat.estimate(
+            waistCm: waistCm,
+            heightCm: engine.profile.heightCm,
+            sex: engine.profile.sex,
+            neckCm: engine.profile.calibrationNeckCm,
+            hipCm: engine.profile.calibrationHipCm
+        )
+    }
 
     init(attachTo weighIn: HealthWeighIn? = nil, defaultMode: EntryMode = .attach) {
         self.preselectedWeighIn = weighIn
@@ -159,18 +171,53 @@ struct LogMeasurementSheet: View {
         .padding(.vertical, 12)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
 
-        BulkheadVernierDial(
-            title: "Waist Circumference",
-            systemImage: "ruler",
-            value: $waistCm,
-            scale: Self.waistScale,
-            unit: "cm",
-            tint: waistTint,
-            style: .hero,
-            referenceValue: previousWaistCm
-        )
+        VStack(spacing: 12) {
+            BulkheadVernierDial(
+                title: "Waist Circumference",
+                systemImage: "ruler",
+                value: $waistCm,
+                scale: Self.waistScale,
+                unit: "cm",
+                tint: waistTint,
+                style: .hero,
+                referenceValue: previousWaistCm
+            )
+
+            if let est = liveSmartTapeEstimate {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 11, weight: .bold))
+                    Text(String(format: "Smart Body Fat · %.1f%% (%@)", est.bodyFatPercent, est.method.label))
+                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                }
+                .foregroundStyle(BulkheadPalette.gaugeEmerald)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(BulkheadPalette.gaugeEmerald.opacity(colorScheme == .dark ? 0.16 : 0.11), in: Capsule())
+            }
+        }
         .padding(16)
         .glassEffect(.regular.tint(waistTint.opacity(0.08)), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+
+        if target.isOwnedByTare, let est = liveSmartTapeEstimate {
+            Toggle(isOn: $updateTareBodyFat) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(String(format: "Update Body Fat to %.1f%%", est.bodyFatPercent))
+                        .font(.system(size: 14, weight: .semibold, design: .rounded))
+                    Text("Updates this Tare weigh-in's Body Fat & Lean Mass in Apple Health")
+                        .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .tint(BulkheadPalette.gaugeEmerald)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(
+                Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.045),
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
+        }
 
         Text("Saved to Apple Health Waist Circumference at this weigh-in's exact timestamp.")
             .font(.system(size: 12, weight: .medium, design: .rounded))
@@ -301,7 +348,8 @@ struct LogMeasurementSheet: View {
         switch mode {
         case .attach:
             guard let target = targetWeighIn else { return }
-            ok = await engine.attachWaist(waistCm, to: target)
+            let shouldUpdateBF = target.isOwnedByTare && engine.profile.smartBodyFatEnabled && updateTareBodyFat
+            ok = await engine.attachWaist(waistCm, to: target, updateTareBodyFat: shouldUpdateBF)
         case .manual:
             let fat = includeBodyFat ? bodyFatPercent : nil
             let waist = includeWaistInManual ? waistCm : nil

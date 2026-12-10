@@ -217,11 +217,18 @@ final class ScaleEngine: NSObject {
         }
     }
 
-    func attachWaist(_ waistCm: Double, to weighIn: HealthWeighIn) async -> Bool {
+    func attachWaist(_ waistCm: Double, to weighIn: HealthWeighIn, updateTareBodyFat: Bool = false) async -> Bool {
         let ok = await health.attachWaist(waistCm, to: weighIn)
         if ok {
-            if profile.smartBodyFatEnabled {
-                applySmartBodyFatAnchor(waistCm: waistCm, date: weighIn.date)
+            if profile.smartBodyFatEnabled,
+               let estimate = applySmartBodyFatAnchor(waistCm: waistCm, date: weighIn.date),
+               updateTareBodyFat && weighIn.isOwnedByTare {
+                let leanKg = weighIn.weightKg * (1.0 - estimate.bodyFatPercent / 100.0)
+                _ = await health.updateTareBodyComposition(
+                    bodyFatPercent: estimate.bodyFatPercent,
+                    leanMassKg: leanKg,
+                    for: weighIn
+                )
             }
             await reloadFromHealth()
         }
