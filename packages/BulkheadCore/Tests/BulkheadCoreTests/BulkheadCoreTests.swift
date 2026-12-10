@@ -4,12 +4,15 @@ import Testing
 
 @Test func vesselDisplayNamesAndContainerLayoutAreCanonical() {
     #expect(BulkheadVessel.tare.displayName == "Tare")
-    #expect(BulkheadVessel.knurl.displayName == "Knurl")
+    #expect(BulkheadVessel.ballast.displayName == "Ballast")
     #expect(BulkheadVessel.gram.displayName == "Gram")
     #expect(BulkheadVessel.messanen.displayName == "Messanen")
     #expect(BulkheadVessel.telegraph.displayName == "Telegraph")
     #expect(BulkheadContainerLayout.schemaVersion == 1)
-    #expect(BulkheadContainerLayout.ubiquityContainerIdentifier() == "iCloud.studio.bulkhead.dev.knurl")
+    #expect(BulkheadContainerLayout.ubiquityContainerIdentifier() == "iCloud.studio.bulkhead.dev.ballast")
+    #expect(BulkheadContainerLayout.dietaryEntriesInboxDirectory == "inbox/dietary-entries")
+    #expect(BulkheadContainerLayout.journalDirectory == "journal")
+    #expect(BulkheadContainerLayout.configDirectory == "config")
 }
 
 @Test func inMemoryKeychainRoundTripAndDeletion() throws {

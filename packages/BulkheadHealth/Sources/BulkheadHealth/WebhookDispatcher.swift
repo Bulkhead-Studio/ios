@@ -1,7 +1,7 @@
 // WebhookDispatcher — Generic background-capable webhook delivery with Keychain auth & offline queue.
 // INVARIANT: Secrets live strictly in KeychainStore (never UserDefaults or iCloud); deliveries carry
 // idempotent deliveryID + optional HMAC-SHA256 signature and survive offline/background retries.
-// WHY: Bridges Knurl health deltas to T3 /api/hooks/..., n8n, Home Assistant, or any user endpoint.
+// WHY: Bridges Ballast health deltas to T3 /api/hooks/..., n8n, Home Assistant, or any user endpoint.
 
 import Foundation
 import CryptoKit
@@ -24,7 +24,7 @@ public enum WebhookAuthMode: String, Codable, CaseIterable, Sendable {
 }
 
 public struct WebhookConfiguration: Codable, Equatable, Sendable {
-    public static let secretKeychainAccount = "knurl.webhook.secret"
+    public static let secretKeychainAccount = "ballast.webhook.secret"
 
     public var endpointURL: URL?
     public var isEnabled: Bool
@@ -48,7 +48,7 @@ public struct WebhookEventPayload: Codable, Equatable, Sendable {
     public enum EventKind: String, Codable, Sendable {
         case workoutSynced = "workout.synced"
         case dailyUpdated = "daily.updated"
-        case ping = "knurl.ping"
+        case ping = "ballast.ping"
     }
 
     public let schemaVersion: Int
@@ -63,7 +63,7 @@ public struct WebhookEventPayload: Codable, Equatable, Sendable {
         schemaVersion: Int = BulkheadContainerLayout.schemaVersion,
         deliveryID: UUID = UUID(),
         event: EventKind,
-        vessel: String = BulkheadVessel.knurl.rawValue,
+        vessel: String = BulkheadVessel.ballast.rawValue,
         timestamp: Date = Date(),
         workout: WorkoutDeltaRecord? = nil,
         dailySummary: DailyHealthSummary? = nil
@@ -145,7 +145,7 @@ public final class URLSessionWebhookTransport: NSObject, WebhookTransport, @unch
     private let tempDirectory: URL
 
     public init(
-        backgroundIdentifier: String = "studio.bulkhead.knurl.webhook.background",
+        backgroundIdentifier: String = "studio.bulkhead.ballast.webhook.background",
         foregroundConfiguration: URLSessionConfiguration = .ephemeral,
         tempDirectory: URL = FileManager.default.temporaryDirectory
     ) {
@@ -179,7 +179,7 @@ public final class URLSessionWebhookTransport: NSObject, WebhookTransport, @unch
         config.sessionSendsLaunchEvents = true
         let session = URLSession(configuration: config)
 
-        let uploadDir = tempDirectory.appendingPathComponent("knurl-webhook-uploads", isDirectory: true)
+        let uploadDir = tempDirectory.appendingPathComponent("ballast-webhook-uploads", isDirectory: true)
         try FileManager.default.createDirectory(at: uploadDir, withIntermediateDirectories: true)
         let payloadFile = uploadDir.appendingPathComponent("\(UUID().uuidString.lowercased()).json")
         try body.write(to: payloadFile, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
@@ -343,10 +343,10 @@ public actor WebhookDispatcher {
         var request = URLRequest(url: endpointURL)
         request.httpMethod = "POST"
         request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-        request.setValue("BulkheadKnurl/1.0", forHTTPHeaderField: "User-Agent")
-        request.setValue(payload.deliveryID.uuidString.lowercased(), forHTTPHeaderField: "X-Knurl-Delivery-ID")
-        request.setValue(payload.event.rawValue, forHTTPHeaderField: "X-Knurl-Event")
-        request.setValue(timestamp, forHTTPHeaderField: "X-Knurl-Timestamp")
+        request.setValue("BulkheadBallast/1.0", forHTTPHeaderField: "User-Agent")
+        request.setValue(payload.deliveryID.uuidString.lowercased(), forHTTPHeaderField: "X-Ballast-Delivery-ID")
+        request.setValue(payload.event.rawValue, forHTTPHeaderField: "X-Ballast-Event")
+        request.setValue(timestamp, forHTTPHeaderField: "X-Ballast-Timestamp")
 
         if configuration.authMode != .none {
             guard let secret = try keychain.string(forAccount: WebhookConfiguration.secretKeychainAccount),
@@ -365,11 +365,11 @@ public actor WebhookDispatcher {
                 }
             case .hmacSHA256:
                 let sig = Self.hmacSHA256Hex(body: body, timestamp: timestamp, secret: secret)
-                request.setValue("sha256=\(sig)", forHTTPHeaderField: "X-Knurl-Signature")
+                request.setValue("sha256=\(sig)", forHTTPHeaderField: "X-Ballast-Signature")
             case .bearerAndHMAC:
                 request.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
                 let sig = Self.hmacSHA256Hex(body: body, timestamp: timestamp, secret: secret)
-                request.setValue("sha256=\(sig)", forHTTPHeaderField: "X-Knurl-Signature")
+                request.setValue("sha256=\(sig)", forHTTPHeaderField: "X-Ballast-Signature")
             }
         }
 

@@ -8,7 +8,7 @@ private func callMCP(_ server: TelegraphMCPServer, _ payload: String) async thro
     return try JSONDecoder().decode(MCPResponse.self, from: out)
 }
 
-@Test func mcpInitializeAndToolsListExposeAllNineTelegraphTools() async throws {
+@Test func mcpInitializeAndToolsListExposeAllBallastAndTelegraphTools() async throws {
     let tempDir = FileManager.default.temporaryDirectory
         .appendingPathComponent("telegraph-mcp-list-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -27,15 +27,25 @@ private func callMCP(_ server: TelegraphMCPServer, _ payload: String) async thro
     let tools = try #require(listResp.result?.objectValue?["tools"]?.arrayValue)
     let names = Set(tools.compactMap { $0.objectValue?["name"]?.stringValue })
     #expect(names == [
+        "get_cockpit_snapshot",
+        "explain_recovery",
+        "get_trends",
         "get_workouts",
         "get_daily_summary",
         "get_sync_status",
+        "get_ballast_config",
+        "set_ballast_config",
+        "log_journal_entry",
+        "get_journal_impacts",
         "schedule_watch_workout",
         "list_planned_workouts",
         "cancel_planned_workout",
         "log_gram_meal",
         "list_gram_meals",
-        "cancel_gram_meal"
+        "cancel_gram_meal",
+        "log_dietary_macros",
+        "list_dietary_macros",
+        "cancel_dietary_macros"
     ])
 }
 
@@ -332,4 +342,88 @@ private func callMCP(_ server: TelegraphMCPServer, _ payload: String) async thro
     ))
     #expect(hardDeleteResp.result?.objectValue?["isError"]?.boolValue == false)
     #expect(try store.loadGramMeal(id: mealID) == nil)
+}
+
+@Test func mcpBallastCockpitConfigJournalAndOptionBDietaryMacrosRoundTrip() async throws {
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("telegraph-mcp-ballast-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let store = CoordinatedContainerFileStore(rootURL: tempDir)
+    let now = Date()
+    try store.saveDailySummary(DailyHealthSummary(
+        day: "2026-12-09",
+        updatedAt: now,
+        sleep: SleepSummary(totalHours: 7.8, deepHours: 1.7, remHours: 1.9, coreHours: 4.2, awakeHours: 0.2),
+        recovery: RecoverySummary(hrvSDNNMs: 68, hrvRMSSDMs: 64, hrvSampleContext: "sleep_rmssd", restingHeartRateBPM: 50, daytimeAverageHeartRateBPM: 70),
+        activity: DailyActivitySummary(steps: 10_200, activeEnergyKcal: 650, exerciseMinutes: 50)
+    ))
+
+    let server = TelegraphMCPServer(store: store)
+
+    // 1. set_ballast_config + get_ballast_config
+    let cfgResp = try #require(await callMCP(
+        server,
+        #"{"jsonrpc":"2.0","id":40,"method":"tools/call","params":{"name":"set_ballast_config","arguments":{"raw_macro_mcp_write_scope":true,"ai_mode":"applePrivateCloudCompute","sleep_goal_hours":8.0}}}"#
+    ))
+    #expect(cfgResp.result?.objectValue?["isError"]?.boolValue == false)
+    let cfgText = try #require(cfgResp.result?.objectValue?["content"]?.arrayValue?.first?.objectValue?["text"]?.stringValue)
+    let decodedCfg = try BulkheadHealthCodec.makeDecoder().decode(BallastConfig.self, from: Data(cfgText.utf8))
+    #expect(decodedCfg.scopes.rawMacroMCPWrite == true)
+    #expect(decodedCfg.aiMode == .applePrivateCloudCompute)
+    #expect(decodedCfg.sleepGoalHours == 8.0)
+
+    // 2. log_journal_entry
+    let journalResp = try #require(await callMCP(
+        server,
+        #"{"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"log_journal_entry","arguments":{"date":"2026-12-09","tags":["sauna",{"tag":"caffeine","value":200,"unit":"mg"}],"note":"Morning espresso + evening sauna"}}}"#
+    ))
+    #expect(journalResp.result?.objectValue?["isError"]?.boolValue == false)
+
+    // 3. get_cockpit_snapshot + explain_recovery
+    let cockpitResp = try #require(await callMCP(
+        server,
+        #"{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"get_cockpit_snapshot","arguments":{"date":"2026-12-09"}}}"#
+    ))
+    #expect(cockpitResp.result?.objectValue?["isError"]?.boolValue == false)
+    let cockpitText = try #require(cockpitResp.result?.objectValue?["content"]?.arrayValue?.first?.objectValue?["text"]?.stringValue)
+    let cockpit = try BulkheadHealthCodec.makeDecoder().decode(BallastCockpitSnapshot.self, from: Data(cockpitText.utf8))
+    #expect(cockpit.day == "2026-12-09")
+    #expect(cockpit.recovery != nil)
+    #expect(cockpit.sleep?.targetNeedHours == 8.0)
+    #expect(cockpit.timeline.contains { $0.kind == .journal })
+
+    let explainResp = try #require(await callMCP(
+        server,
+        #"{"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"explain_recovery","arguments":{"date":"2026-12-09"}}}"#
+    ))
+    #expect(explainResp.result?.objectValue?["isError"]?.boolValue == false)
+
+    // 4. Option B log_dietary_macros + list_dietary_macros + cancel_dietary_macros
+    let entryID = UUID()
+    let logMacroResp = try #require(await callMCP(
+        server,
+        """
+        {"jsonrpc":"2.0","id":44,"method":"tools/call","params":{"name":"log_dietary_macros","arguments":{"id":"\(entryID.uuidString)","date":"2026-12-09","label":"Chicken Burrito Bowl","energy_kcal":740,"protein_grams":58,"carbohydrates_grams":72,"fat_grams":24}}}
+        """
+    ))
+    #expect(logMacroResp.result?.objectValue?["isError"]?.boolValue == false)
+    #expect(try store.loadDietaryEntry(id: entryID)?.energyKcal == 740)
+
+    let listMacroResp = try #require(await callMCP(
+        server,
+        #"{"jsonrpc":"2.0","id":45,"method":"tools/call","params":{"name":"list_dietary_macros","arguments":{"status":"pending","date":"2026-12-09"}}}"#
+    ))
+    let listMacroText = try #require(listMacroResp.result?.objectValue?["content"]?.arrayValue?.first?.objectValue?["text"]?.stringValue)
+    let entries = try BulkheadHealthCodec.makeDecoder().decode([PlannedDietaryEntry].self, from: Data(listMacroText.utf8))
+    #expect(entries.count == 1)
+
+    let cancelMacroResp = try #require(await callMCP(
+        server,
+        """
+        {"jsonrpc":"2.0","id":46,"method":"tools/call","params":{"name":"cancel_dietary_macros","arguments":{"id":"\(entryID.uuidString)","hard_delete":true}}}
+        """
+    ))
+    #expect(cancelMacroResp.result?.objectValue?["isError"]?.boolValue == false)
+    #expect(try store.loadDietaryEntry(id: entryID) == nil)
 }

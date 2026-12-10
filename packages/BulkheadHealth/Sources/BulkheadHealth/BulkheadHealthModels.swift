@@ -1,6 +1,6 @@
 // BulkheadHealth — Shared Codable schema for Apple Health deltas, WorkoutKit plans, and MCP I/O.
 // INVARIANT: Pure Sendable value types; Apple Health remains SoT for native metrics, linked via externalUUID.
-// WHY: Single wire contract shared by Tare, Knurl, Gram, and Mac telegraph-mcp with zero schema drift.
+// WHY: Single wire contract shared by Tare, Ballast, Gram, and Mac telegraph-mcp with zero schema drift.
 
 import Foundation
 import BulkheadCore
@@ -219,6 +219,10 @@ public struct SleepSummary: Codable, Equatable, Sendable {
     public let coreHours: Double
     public let awakeHours: Double
     public let inBedHours: Double
+    public let bedtime: Date?
+    public let wakeTime: Date?
+    public let efficiencyPercent: Double?
+    public let sourceCount: Int?
 
     public init(
         totalHours: Double,
@@ -226,7 +230,11 @@ public struct SleepSummary: Codable, Equatable, Sendable {
         remHours: Double = 0,
         coreHours: Double = 0,
         awakeHours: Double = 0,
-        inBedHours: Double = 0
+        inBedHours: Double = 0,
+        bedtime: Date? = nil,
+        wakeTime: Date? = nil,
+        efficiencyPercent: Double? = nil,
+        sourceCount: Int? = nil
     ) {
         self.totalHours = totalHours
         self.deepHours = deepHours
@@ -234,40 +242,99 @@ public struct SleepSummary: Codable, Equatable, Sendable {
         self.coreHours = coreHours
         self.awakeHours = awakeHours
         self.inBedHours = inBedHours
+        self.bedtime = bedtime
+        self.wakeTime = wakeTime
+        self.efficiencyPercent = efficiencyPercent
+        self.sourceCount = sourceCount
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        totalHours = try c.decode(Double.self, forKey: .totalHours)
+        deepHours = try c.decodeIfPresent(Double.self, forKey: .deepHours) ?? 0
+        remHours = try c.decodeIfPresent(Double.self, forKey: .remHours) ?? 0
+        coreHours = try c.decodeIfPresent(Double.self, forKey: .coreHours) ?? 0
+        awakeHours = try c.decodeIfPresent(Double.self, forKey: .awakeHours) ?? 0
+        inBedHours = try c.decodeIfPresent(Double.self, forKey: .inBedHours) ?? 0
+        bedtime = try c.decodeIfPresent(Date.self, forKey: .bedtime)
+        wakeTime = try c.decodeIfPresent(Date.self, forKey: .wakeTime)
+        efficiencyPercent = try c.decodeIfPresent(Double.self, forKey: .efficiencyPercent)
+        sourceCount = try c.decodeIfPresent(Int.self, forKey: .sourceCount)
+    }
+
+    public var restorativeHours: Double {
+        deepHours + remHours
+    }
+
+    public var restorativePercent: Double? {
+        guard totalHours > 0 else { return nil }
+        return ((restorativeHours / totalHours) * 1000.0).rounded() / 10.0
     }
 }
 
 public struct RecoverySummary: Codable, Equatable, Sendable {
     public let hrvSDNNMs: Double?
+    public let hrvRMSSDMs: Double?
+    public let hrvSampleContext: String?
     public let restingHeartRateBPM: Double?
     public let vo2Max: Double?
     public let respiratoryRateBPM: Double?
     public let oxygenSaturationPercent: Double?
     public let wristTemperatureCelsius: Double?
+    public let daytimeAverageHeartRateBPM: Double?
+    public let daytimeMinHRVMs: Double?
+    public let cyclePhaseHint: String?
 
     public init(
         hrvSDNNMs: Double? = nil,
+        hrvRMSSDMs: Double? = nil,
+        hrvSampleContext: String? = nil,
         restingHeartRateBPM: Double? = nil,
         vo2Max: Double? = nil,
         respiratoryRateBPM: Double? = nil,
         oxygenSaturationPercent: Double? = nil,
-        wristTemperatureCelsius: Double? = nil
+        wristTemperatureCelsius: Double? = nil,
+        daytimeAverageHeartRateBPM: Double? = nil,
+        daytimeMinHRVMs: Double? = nil,
+        cyclePhaseHint: String? = nil
     ) {
         self.hrvSDNNMs = hrvSDNNMs
+        self.hrvRMSSDMs = hrvRMSSDMs
+        self.hrvSampleContext = hrvSampleContext
         self.restingHeartRateBPM = restingHeartRateBPM
         self.vo2Max = vo2Max
         self.respiratoryRateBPM = respiratoryRateBPM
         self.oxygenSaturationPercent = oxygenSaturationPercent
         self.wristTemperatureCelsius = wristTemperatureCelsius
+        self.daytimeAverageHeartRateBPM = daytimeAverageHeartRateBPM
+        self.daytimeMinHRVMs = daytimeMinHRVMs
+        self.cyclePhaseHint = cyclePhaseHint
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        hrvSDNNMs = try c.decodeIfPresent(Double.self, forKey: .hrvSDNNMs)
+        hrvRMSSDMs = try c.decodeIfPresent(Double.self, forKey: .hrvRMSSDMs)
+        hrvSampleContext = try c.decodeIfPresent(String.self, forKey: .hrvSampleContext)
+        restingHeartRateBPM = try c.decodeIfPresent(Double.self, forKey: .restingHeartRateBPM)
+        vo2Max = try c.decodeIfPresent(Double.self, forKey: .vo2Max)
+        respiratoryRateBPM = try c.decodeIfPresent(Double.self, forKey: .respiratoryRateBPM)
+        oxygenSaturationPercent = try c.decodeIfPresent(Double.self, forKey: .oxygenSaturationPercent)
+        wristTemperatureCelsius = try c.decodeIfPresent(Double.self, forKey: .wristTemperatureCelsius)
+        daytimeAverageHeartRateBPM = try c.decodeIfPresent(Double.self, forKey: .daytimeAverageHeartRateBPM)
+        daytimeMinHRVMs = try c.decodeIfPresent(Double.self, forKey: .daytimeMinHRVMs)
+        cyclePhaseHint = try c.decodeIfPresent(String.self, forKey: .cyclePhaseHint)
     }
 
     public var isEmpty: Bool {
         hrvSDNNMs == nil &&
+            hrvRMSSDMs == nil &&
             restingHeartRateBPM == nil &&
             vo2Max == nil &&
             respiratoryRateBPM == nil &&
             oxygenSaturationPercent == nil &&
-            wristTemperatureCelsius == nil
+            wristTemperatureCelsius == nil &&
+            daytimeAverageHeartRateBPM == nil
     }
 }
 
@@ -310,6 +377,7 @@ public struct BodyCompositionSummary: Codable, Equatable, Sendable {
     public let bodyFatPercent: Double?
     public let bmi: Double?
     public let leanBodyMassKg: Double?
+    public let waistCircumferenceCm: Double?
     public let measuredAt: Date?
     public let sourceName: String?
 
@@ -318,6 +386,7 @@ public struct BodyCompositionSummary: Codable, Equatable, Sendable {
         bodyFatPercent: Double? = nil,
         bmi: Double? = nil,
         leanBodyMassKg: Double? = nil,
+        waistCircumferenceCm: Double? = nil,
         measuredAt: Date? = nil,
         sourceName: String? = nil
     ) {
@@ -325,12 +394,28 @@ public struct BodyCompositionSummary: Codable, Equatable, Sendable {
         self.bodyFatPercent = bodyFatPercent
         self.bmi = bmi
         self.leanBodyMassKg = leanBodyMassKg
+        self.waistCircumferenceCm = waistCircumferenceCm
         self.measuredAt = measuredAt
         self.sourceName = sourceName
     }
 
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        weightKg = try c.decodeIfPresent(Double.self, forKey: .weightKg)
+        bodyFatPercent = try c.decodeIfPresent(Double.self, forKey: .bodyFatPercent)
+        bmi = try c.decodeIfPresent(Double.self, forKey: .bmi)
+        leanBodyMassKg = try c.decodeIfPresent(Double.self, forKey: .leanBodyMassKg)
+        waistCircumferenceCm = try c.decodeIfPresent(Double.self, forKey: .waistCircumferenceCm)
+        measuredAt = try c.decodeIfPresent(Date.self, forKey: .measuredAt)
+        sourceName = try c.decodeIfPresent(String.self, forKey: .sourceName)
+    }
+
     public var isEmpty: Bool {
-        weightKg == nil && bodyFatPercent == nil && bmi == nil && leanBodyMassKg == nil
+        weightKg == nil &&
+            bodyFatPercent == nil &&
+            bmi == nil &&
+            leanBodyMassKg == nil &&
+            waistCircumferenceCm == nil
     }
 }
 
@@ -449,7 +534,7 @@ public struct SyncStatusRecord: Codable, Equatable, Sendable {
     }
 }
 
-// MARK: - Planned Watch Workouts (Agent -> iCloud Inbox -> Knurl -> WorkoutKit)
+// MARK: - Planned Watch Workouts (Agent -> iCloud Inbox -> Ballast -> WorkoutKit)
 
 public struct PlannedWorkoutStep: Codable, Equatable, Sendable {
     public enum GoalKind: String, Codable, Sendable {
@@ -839,7 +924,7 @@ public struct StrengthWorkoutMetadataSeam: Codable, Equatable, Sendable {
         effortScore: Double? = nil
     ) {
         self.externalUUID = externalUUID
-        self.syncIdentifier = syncIdentifier ?? "knurl.strength.\(externalUUID.uuidString.lowercased())"
+        self.syncIdentifier = syncIdentifier ?? "ballast.strength.\(externalUUID.uuidString.lowercased())"
         self.syncVersion = max(1, syncVersion)
         self.brandName = brandName
         self.isIndoor = isIndoor

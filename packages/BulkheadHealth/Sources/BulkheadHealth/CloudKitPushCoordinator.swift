@@ -1,7 +1,7 @@
 // CloudKitPushCoordinator — Private CloudKit silent push seam waking iPhone on agent-written plans.
 // INVARIANT: Uses CKDatabaseSubscription on privateCloudDatabase with content-available silent push;
 // degrades cleanly to BGAppRefreshTask + foreground inbox scan when iCloud/CloudKit is unavailable.
-// WHY: Lets Mac telegraph-mcp wake Knurl on iPhone to push WorkoutKit plans to Apple Watch with 0% idle polling.
+// WHY: Lets Mac telegraph-mcp wake Ballast on iPhone to push WorkoutKit plans to Apple Watch with 0% idle polling.
 
 import Foundation
 import BulkheadCore
@@ -29,7 +29,7 @@ public struct CloudKitPushResult: Equatable, Sendable {
 public protocol CloudKitPushCoordinating: Sendable {
     func ensurePrivateSubscription() async -> CloudKitPushResult
     func publishPlanNudge(planID: UUID, scheduledFor: Date) async throws
-    func isKnurlPlanNotification(userInfo: [AnyHashable: Any]) -> Bool
+    func isBallastPlanNotification(userInfo: [AnyHashable: Any]) -> Bool
 }
 
 public struct NoopCloudKitPushCoordinator: CloudKitPushCoordinating {
@@ -41,14 +41,14 @@ public struct NoopCloudKitPushCoordinator: CloudKitPushCoordinating {
 
     public func publishPlanNudge(planID: UUID, scheduledFor: Date) async throws {}
 
-    public func isKnurlPlanNotification(userInfo: [AnyHashable: Any]) -> Bool {
+    public func isBallastPlanNotification(userInfo: [AnyHashable: Any]) -> Bool {
         false
     }
 }
 
 #if canImport(CloudKit)
 public final class LiveCloudKitPushCoordinator: CloudKitPushCoordinating, @unchecked Sendable {
-    public static let subscriptionID = "knurl-private-planned-workouts-v1"
+    public static let subscriptionID = "ballast-private-planned-workouts-v1"
 
     private let containerIdentifier: String?
 
@@ -117,7 +117,7 @@ public final class LiveCloudKitPushCoordinator: CloudKitPushCoordinating, @unche
         _ = try await db.save(record)
     }
 
-    public func isKnurlPlanNotification(userInfo: [AnyHashable: Any]) -> Bool {
+    public func isBallastPlanNotification(userInfo: [AnyHashable: Any]) -> Bool {
         guard let notification = CKNotification(fromRemoteNotificationDictionary: userInfo) else {
             return false
         }

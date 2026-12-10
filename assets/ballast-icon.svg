@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#11151B"/>
+      <stop offset="100%" stop-color="#090C10"/>
+    </linearGradient>
+    <linearGradient id="metal" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ECEFF4"/>
+      <stop offset="100%" stop-color="#B9C2CE"/>
+    </linearGradient>
+    <linearGradient id="emerald" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#5CE0AA"/>
+      <stop offset="55%" stop-color="#3FB082"/>
+      <stop offset="100%" stop-color="#287C5B"/>
+    </linearGradient>
+    <linearGradient id="brass" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#E7C27A"/>
+      <stop offset="50%" stop-color="#D7A752"/>
+      <stop offset="100%" stop-color="#B98736"/>
+    </linearGradient>
+    <mask id="ballastCut" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <rect width="1024" height="1024" fill="white"/>
+      <circle cx="512" cy="512" r="196" fill="black"/>
+    </mask>
+    <clipPath id="reserveClip">
+      <rect x="316" y="544" width="392" height="180"/>
+    </clipPath>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <!-- Chamfered Bulkhead studio plate -->
+  <path d="M 320 248 H 704 L 776 320 V 704 L 704 776 H 320 L 248 704 V 320 Z" fill="url(#metal)" mask="url(#ballastCut)"/>
+  <!-- Concentric recessed instrument ring -->
+  <circle cx="512" cy="512" r="160" fill="none" stroke="#1E2632" stroke-width="14"/>
+  <!-- True concentric lower ballast reserve clipped cleanly below waterline -->
+  <circle cx="512" cy="512" r="154" fill="url(#emerald)" clip-path="url(#reserveClip)"/>
+  <!-- Delicate meniscus highlight on fluid top surface -->
+  <ellipse cx="512" cy="544" rx="150" ry="7" fill="#8CF2C9" fill-opacity="0.45"/>
+  <!-- Precision horizontal Plimsoll equilibrium bar + vertical datum notch -->
+  <rect x="304" y="499" width="416" height="26" rx="13" fill="url(#brass)"/>
+  <rect x="501" y="480" width="22" height="64" rx="11" fill="url(#brass)"/>
+</svg>

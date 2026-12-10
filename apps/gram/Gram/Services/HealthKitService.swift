@@ -1,6 +1,6 @@
 // HealthKitService — Apple Health kernel bridge for live weight trends and idempotent Dietary* writes.
 // INVARIANT: Never persist a duplicate weight DB in SwiftData; never run HKQuery/deleteObjects before saving.
-// WHY: Keeps Tare -> Apple Health -> Gram -> Knurl/Telegraph MCP watertight, zero-network, and lock-screen safe.
+// WHY: Keeps Tare -> Apple Health -> Gram -> Ballast/Telegraph MCP watertight, zero-network, and lock-screen safe.
 
 import Foundation
 import HealthKit

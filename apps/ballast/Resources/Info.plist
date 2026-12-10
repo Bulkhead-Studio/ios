@@ -4,12 +4,12 @@
 <dict>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
-		<string>studio.bulkhead.knurl.refresh</string>
+		<string>studio.bulkhead.ballast.refresh</string>
 	</array>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Knurl</string>
+	<string>Ballast</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -24,12 +24,28 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>studio.bulkhead.ballast</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>ballast</string>
+			</array>
+		</dict>
+	</array>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>tare</string>
+		<string>gram</string>
+	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>NSHealthShareUsageDescription</key>
-	<string>Reads workouts, per-lap splits, sleep stages, recovery vitals, body composition, and nutrition to sync deltas into your private iCloud container.</string>
+	<string>Reads workouts, per-lap splits, sleep stages, heartbeat series, recovery vitals, cycle context, body composition, and nutrition to compute Recovery, Strain, Sleep, and private iCloud deltas.</string>
 	<key>NSHealthUpdateUsageDescription</key>
-	<string>Saves structured workouts and effort scores directly to Apple Health.</string>
+	<string>Saves structured workouts, effort scores, and optional MCP dietary macro entries directly to Apple Health.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>fetch</string>

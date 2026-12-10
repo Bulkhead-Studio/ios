@@ -1,6 +1,6 @@
 // TelemetryRingPalette — Adaptive Naval Metal high-luminance ring ramps with exact sRGB stop matching.
 // INVARIANT: rgb(at:) mirrors Gradient stops identically so rounded tip caps meet AngularGradient with zero seam.
-// WHY: Shared across all Bulkhead Studio vessels (Gram, Knurl, Tare, future apps) to guarantee zero color collisions in Dark & Light modes.
+// WHY: Shared across all Bulkhead Studio vessels (Gram, Ballast, Tare, future apps) to guarantee zero color collisions in Dark & Light modes.
 
 import SwiftUI
 

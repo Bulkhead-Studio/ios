@@ -9,7 +9,7 @@ import BulkheadUI
 import BulkheadHealth
 
 struct WatchPlansView: View {
-    @Bindable var state: KnurlAppState
+    @Bindable var state: BallastAppState
     @State private var previewPlan: WorkoutPlan?
     @State private var showWorkoutPreview = false
 

@@ -1,6 +1,6 @@
 # Bulkhead Studio iOS (`AGENTS.md`)
 
-Monorepo for **Bulkhead Studio** (`bulkhead-studio/ios`): native iOS 26/27 Liquid Glass apps (`Tare`, `Knurl`, `Gram`, `Messanen`), shared Swift 6 packages (`BulkheadCore`, `BulkheadUI`, `BulkheadHealth`), `tools/telegraph-mcp`, and `infra/drydock`. Code, tests, module headers (`INVARIANT:`/`WHY:`), and `scripts/check-invariants.py` are the source of truth.
+Monorepo for **Bulkhead Studio** (`bulkhead-studio/ios`): native iOS 26/27 Liquid Glass apps (`Tare`, `Ballast`, `Gram`, `Messanen`), shared Swift 6 packages (`BulkheadCore`, `BulkheadUI`, `BulkheadHealth`), `tools/telegraph-mcp`, and `infra/drydock`. Code, tests, module headers (`INVARIANT:`/`WHY:`), and `scripts/check-invariants.py` are the source of truth.
 
 ## Commands
 

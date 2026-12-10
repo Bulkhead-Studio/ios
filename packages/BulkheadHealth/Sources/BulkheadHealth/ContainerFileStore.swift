@@ -1,7 +1,7 @@
 // ContainerFileStore — Coordinated atomic JSON storage for the Bulkhead iCloud Ubiquity Container.
 // INVARIANT: All reads and writes go through NSFileCoordinator + atomic replacement so iPhone
-// Knurl and Mac telegraph-mcp never observe partial writes or clobber concurrent files.
-// WHY: Single zero-server persistence seam bridging iOS HealthKit deltas and Mac MCP agents.
+// Ballast, Gram, and Mac telegraph-mcp never observe partial writes or clobber concurrent files.
+// WHY: Single zero-server persistence seam bridging iOS HealthKit deltas, config, journal, and MCP agents.
 
 import Foundation
 import BulkheadCore
@@ -14,6 +14,7 @@ public enum ContainerStoreError: Error, LocalizedError, Sendable {
     case invalidWorkoutID(String)
     case workoutNotFound(UUID)
     case mealNotFound(UUID)
+    case dietaryEntryNotFound(UUID)
 
     public var errorDescription: String? {
         switch self {
@@ -21,6 +22,7 @@ public enum ContainerStoreError: Error, LocalizedError, Sendable {
         case .invalidWorkoutID(let raw): return "Invalid workout UUID: \(raw)"
         case .workoutNotFound(let id): return "Planned workout not found: \(id.uuidString)"
         case .mealNotFound(let id): return "Planned Gram meal not found: \(id.uuidString)"
+        case .dietaryEntryNotFound(let id): return "Planned dietary entry not found: \(id.uuidString)"
         }
     }
 }
@@ -41,6 +43,16 @@ public protocol HealthContainerStore: Sendable {
     func loadGramMeals(status: PlannedGramMealStatus?) throws -> [PlannedGramMeal]
     func loadGramMeal(id: UUID) throws -> PlannedGramMeal?
     func deleteGramMeal(id: UUID) throws
+    func saveDietaryEntry(_ entry: PlannedDietaryEntry) throws
+    func loadDietaryEntries(status: PlannedDietaryEntryStatus?) throws -> [PlannedDietaryEntry]
+    func loadDietaryEntry(id: UUID) throws -> PlannedDietaryEntry?
+    func deleteDietaryEntry(id: UUID) throws
+    func saveConfig(_ config: BallastConfig) throws
+    func loadConfig() throws -> BallastConfig?
+    func saveJournalEntry(_ entry: JournalEntry) throws
+    func loadJournalEntries(days: Int?, exactDay: String?) throws -> [JournalEntry]
+    func saveGramSiblingContext(_ context: GramSiblingDailyContext) throws
+    func loadGramSiblingContexts(days: Int?, exactDay: String?) throws -> [GramSiblingDailyContext]
 }
 
 public final class CoordinatedContainerFileStore: HealthContainerStore, @unchecked Sendable {
@@ -56,7 +68,7 @@ public final class CoordinatedContainerFileStore: HealthContainerStore, @uncheck
     /// cleanly to a local Application Support directory when iCloud is unavailable (e.g. Simulator).
     public static func resolveDefaultContainerURL(
         ubiquityContainerIdentifier: String? = nil,
-        fallbackAppFolderName: String = "BulkheadKnurl"
+        fallbackAppFolderName: String = "BulkheadBallast"
     ) -> (url: URL, isICloudBacked: Bool) {
         if let ubiquityURL = FileManager.default.url(forUbiquityContainerIdentifier: ubiquityContainerIdentifier) {
             return (ubiquityURL.appendingPathComponent("Documents", isDirectory: true), true)
@@ -67,7 +79,7 @@ public final class CoordinatedContainerFileStore: HealthContainerStore, @uncheck
     }
 
     #if os(macOS)
-    /// Discovers an existing Knurl iCloud Ubiquity Container on macOS under `~/Library/Mobile Documents/`.
+    /// Discovers an existing Ballast iCloud Ubiquity Container on macOS under `~/Library/Mobile Documents/`.
     public static func discoverMacOSUbiquityContainerURL(
         preferredContainerID: String? = nil,
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
@@ -88,10 +100,10 @@ public final class CoordinatedContainerFileStore: HealthContainerStore, @uncheck
         }
 
         if let entries = try? fm.contentsOfDirectory(atPath: mobileDocs.path) {
-            let knurlFolders = entries
-                .filter { $0.hasPrefix("iCloud~") && $0.lowercased().hasSuffix("~knurl") }
+            let ballastFolders = entries
+                .filter { $0.hasPrefix("iCloud~") && $0.lowercased().hasSuffix("~ballast") }
                 .sorted()
-            if let match = knurlFolders.first {
+            if let match = ballastFolders.first {
                 return mobileDocs
                     .appendingPathComponent(match, isDirectory: true)
                     .appendingPathComponent("Documents", isDirectory: true)
@@ -273,6 +285,134 @@ public final class CoordinatedContainerFileStore: HealthContainerStore, @uncheck
         let fileURL = directoryURL(BulkheadContainerLayout.gramMealsInboxDirectory)
             .appendingPathComponent("\(id.uuidString.lowercased()).json")
         try deleteFile(at: fileURL)
+    }
+
+    // MARK: - Option B Raw-Macro Dietary Entries Inbox
+
+    public func saveDietaryEntry(_ entry: PlannedDietaryEntry) throws {
+        let dir = directoryURL(BulkheadContainerLayout.dietaryEntriesInboxDirectory)
+        let fileURL = dir.appendingPathComponent("\(entry.id.uuidString.lowercased()).json")
+        try writeJSON(entry, to: fileURL)
+    }
+
+    public func loadDietaryEntries(status: PlannedDietaryEntryStatus? = nil) throws -> [PlannedDietaryEntry] {
+        let dir = directoryURL(BulkheadContainerLayout.dietaryEntriesInboxDirectory)
+        let files = try listJSONFiles(in: dir)
+        let decoder = BulkheadHealthCodec.makeDecoder()
+
+        var entries: [PlannedDietaryEntry] = []
+        entries.reserveCapacity(files.count)
+        for file in files {
+            if let data = try readData(from: file),
+               let entry = try? decoder.decode(PlannedDietaryEntry.self, from: data) {
+                if let status, entry.status != status { continue }
+                entries.append(entry)
+            }
+        }
+        entries.sort { lhs, rhs in
+            if lhs.dateString != rhs.dateString { return lhs.dateString < rhs.dateString }
+            let lDate = lhs.createdAt ?? lhs.updatedAt ?? .distantPast
+            let rDate = rhs.createdAt ?? rhs.updatedAt ?? .distantPast
+            if lDate != rDate { return lDate < rDate }
+            return lhs.id.uuidString < rhs.id.uuidString
+        }
+        return entries
+    }
+
+    public func loadDietaryEntry(id: UUID) throws -> PlannedDietaryEntry? {
+        let fileURL = directoryURL(BulkheadContainerLayout.dietaryEntriesInboxDirectory)
+            .appendingPathComponent("\(id.uuidString.lowercased()).json")
+        guard let data = try readData(from: fileURL) else { return nil }
+        return try BulkheadHealthCodec.makeDecoder().decode(PlannedDietaryEntry.self, from: data)
+    }
+
+    public func deleteDietaryEntry(id: UUID) throws {
+        let fileURL = directoryURL(BulkheadContainerLayout.dietaryEntriesInboxDirectory)
+            .appendingPathComponent("\(id.uuidString.lowercased()).json")
+        try deleteFile(at: fileURL)
+    }
+
+    // MARK: - Synced Ballast Config
+
+    public func saveConfig(_ config: BallastConfig) throws {
+        let dir = directoryURL(BulkheadContainerLayout.configDirectory)
+        let fileURL = dir.appendingPathComponent(BulkheadContainerLayout.configFilename)
+        try writeJSON(config, to: fileURL)
+    }
+
+    public func loadConfig() throws -> BallastConfig? {
+        let fileURL = directoryURL(BulkheadContainerLayout.configDirectory)
+            .appendingPathComponent(BulkheadContainerLayout.configFilename)
+        guard let data = try readData(from: fileURL) else { return nil }
+        return try BulkheadHealthCodec.makeDecoder().decode(BallastConfig.self, from: data)
+    }
+
+    // MARK: - Journal Entries
+
+    public func saveJournalEntry(_ entry: JournalEntry) throws {
+        let dir = directoryURL(BulkheadContainerLayout.journalDirectory)
+        let fileURL = dir.appendingPathComponent("\(entry.day).json")
+        try writeJSON(entry, to: fileURL)
+    }
+
+    public func loadJournalEntries(days: Int? = nil, exactDay: String? = nil) throws -> [JournalEntry] {
+        let dir = directoryURL(BulkheadContainerLayout.journalDirectory)
+        let decoder = BulkheadHealthCodec.makeDecoder()
+
+        if let exactDay, !exactDay.isEmpty {
+            let fileURL = dir.appendingPathComponent("\(exactDay).json")
+            guard let data = try readData(from: fileURL) else { return [] }
+            return [try decoder.decode(JournalEntry.self, from: data)]
+        }
+
+        let files = try listJSONFiles(in: dir)
+        var entries: [JournalEntry] = []
+        entries.reserveCapacity(files.count)
+        for file in files {
+            if let data = try readData(from: file),
+               let entry = try? decoder.decode(JournalEntry.self, from: data) {
+                entries.append(entry)
+            }
+        }
+        entries.sort { $0.day > $1.day }
+        if let days, days > 0, entries.count > days {
+            return Array(entries.prefix(days))
+        }
+        return entries
+    }
+
+    // MARK: - Read-Only Gram Sibling Context
+
+    public func saveGramSiblingContext(_ context: GramSiblingDailyContext) throws {
+        let dir = directoryURL(BulkheadContainerLayout.gramContextDirectory)
+        let fileURL = dir.appendingPathComponent("\(context.day).json")
+        try writeJSON(context, to: fileURL)
+    }
+
+    public func loadGramSiblingContexts(days: Int? = nil, exactDay: String? = nil) throws -> [GramSiblingDailyContext] {
+        let dir = directoryURL(BulkheadContainerLayout.gramContextDirectory)
+        let decoder = BulkheadHealthCodec.makeDecoder()
+
+        if let exactDay, !exactDay.isEmpty {
+            let fileURL = dir.appendingPathComponent("\(exactDay).json")
+            guard let data = try readData(from: fileURL) else { return [] }
+            return [try decoder.decode(GramSiblingDailyContext.self, from: data)]
+        }
+
+        let files = try listJSONFiles(in: dir)
+        var contexts: [GramSiblingDailyContext] = []
+        contexts.reserveCapacity(files.count)
+        for file in files {
+            if let data = try readData(from: file),
+               let ctx = try? decoder.decode(GramSiblingDailyContext.self, from: data) {
+                contexts.append(ctx)
+            }
+        }
+        contexts.sort { $0.day > $1.day }
+        if let days, days > 0, contexts.count > days {
+            return Array(contexts.prefix(days))
+        }
+        return contexts
     }
 
     // MARK: - Coordinated Primitives

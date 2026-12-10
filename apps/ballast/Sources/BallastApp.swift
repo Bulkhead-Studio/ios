@@ -1,7 +1,7 @@
-// KnurlApp — Entry point & OS daemon handoffs (HealthKit observers, Private CloudKit push, BGAppRefresh).
+// BallastApp — Entry point, deep-link routing (ballast://), and 0%-idle OS daemon handoffs.
 // INVARIANT: <16ms MainActor launch; zero polling timers; locked-phone HealthKit retries fire on
 // UIApplication.protectedDataDidBecomeAvailableNotification.
-// WHY: Keeps Knurl at 0% idle CPU while bridging Apple Health, iCloud, webhooks, and Apple Watch.
+// WHY: Keeps Ballast at 0% idle CPU while powering Liquid Glass cockpit, AppIntents, iCloud sync, and Watch.
 
 import SwiftUI
 import UIKit
@@ -10,9 +10,40 @@ import BulkheadCore
 import BulkheadUI
 import BulkheadHealth
 
+public enum BallastTab: String, CaseIterable, Hashable, Sendable {
+    case cockpit
+    case trends
+    case journal
+    case watch
+    case settings
+
+    public static func fromDeepLink(_ url: URL) -> (tab: BallastTab?, triggerSync: Bool) {
+        guard url.scheme?.lowercased() == "ballast" else { return (nil, false) }
+        let host = (url.host ?? "").lowercased()
+        let pathToken = url.pathComponents.dropFirst().first?.lowercased() ?? ""
+        let target = host.isEmpty ? pathToken : host
+        switch target {
+        case "cockpit", "today", "":
+            return (.cockpit, false)
+        case "trends", "healthspan":
+            return (.trends, false)
+        case "journal", "habits":
+            return (.journal, false)
+        case "watch", "plans":
+            return (.watch, false)
+        case "settings", "scopes", "telegraph":
+            return (.settings, false)
+        case "sync":
+            return (.cockpit, true)
+        default:
+            return (.cockpit, false)
+        }
+    }
+}
+
 @MainActor
-final class KnurlAppDelegate: NSObject, UIApplicationDelegate {
-    var appState: KnurlAppState?
+final class BallastAppDelegate: NSObject, UIApplicationDelegate {
+    var appState: BallastAppState?
 
     func application(
         _ application: UIApplication,
@@ -67,25 +98,28 @@ final class KnurlAppDelegate: NSObject, UIApplicationDelegate {
 }
 
 @main
-struct KnurlApp: App {
-    @UIApplicationDelegateAdaptor(KnurlAppDelegate.self) private var delegate
+struct BallastApp: App {
+    @UIApplicationDelegateAdaptor(BallastAppDelegate.self) private var delegate
     @Environment(\.scenePhase) private var scenePhase
-    @State private var state = KnurlAppState()
+    @State private var state = BallastAppState()
 
     var body: some Scene {
         WindowGroup {
-            KnurlRootView(state: state)
+            BallastRootView(state: state)
                 .tint(BulkheadPalette.gaugeEmerald)
                 .task {
                     delegate.appState = state
                     await state.bootstrap()
+                }
+                .onOpenURL { url in
+                    Task { await state.handleDeepLink(url) }
                 }
                 .onChange(of: scenePhase) { _, phase in
                     switch phase {
                     case .active:
                         Task { await state.onBecomeActive() }
                     case .background:
-                        KnurlAppDelegate.scheduleNextBackgroundRefresh()
+                        BallastAppDelegate.scheduleNextBackgroundRefresh()
                     default:
                         break
                     }
@@ -97,19 +131,27 @@ struct KnurlApp: App {
     }
 }
 
-struct KnurlRootView: View {
-    @Bindable var state: KnurlAppState
+struct BallastRootView: View {
+    @Bindable var state: BallastAppState
 
     var body: some View {
-        TabView {
-            Tab("Engine Room", systemImage: "gauge.with.dots.needle.67percent") {
-                EngineRoomView(state: state)
+        TabView(selection: $state.selectedTab) {
+            Tab("Cockpit", systemImage: "gauge.with.dots.needle.67percent", value: BallastTab.cockpit) {
+                TodayCockpitView(state: state)
             }
-            Tab("Watch Plans", systemImage: "applewatch.radiowaves.left.and.right") {
+            Tab("Trends", systemImage: "chart.xyaxis.line", value: BallastTab.trends) {
+                TrendsView(state: state)
+            }
+            if state.config.scopes.journal {
+                Tab("Journal", systemImage: "book.closed.fill", value: BallastTab.journal) {
+                    JournalView(state: state)
+                }
+            }
+            Tab("Watch", systemImage: "applewatch.radiowaves.left.and.right", value: BallastTab.watch) {
                 WatchPlansView(state: state)
             }
-            Tab("Telegraph", systemImage: "antenna.radiowaves.left.and.right") {
-                TelegraphSettingsView(state: state)
+            Tab("Settings", systemImage: "slider.horizontal.3", value: BallastTab.settings) {
+                BallastSettingsView(state: state)
             }
         }
     }

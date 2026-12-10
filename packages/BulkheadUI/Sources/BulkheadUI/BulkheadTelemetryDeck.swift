@@ -1,6 +1,6 @@
 // BulkheadTelemetryDeck — Reusable iOS 26/27 Liquid Glass telemetry card deck backed by native SwiftUI Gauge.
 // INVARIANT: Sibling cards share one GlassEffectContainer(spacing:) + @Namespace, monospaced digits, and .numericText transitions.
-// WHY: Gives Gram, Knurl, Tare, and future Bulkhead apps a tactile, first-party metric row synced 1:1 with BulkheadTelemetryDial.
+// WHY: Gives Gram, Ballast, Tare, and future Bulkhead apps a tactile, first-party metric row synced 1:1 with BulkheadTelemetryDial.
 
 import SwiftUI
 

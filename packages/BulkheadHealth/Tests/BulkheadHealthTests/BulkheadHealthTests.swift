@@ -55,6 +55,7 @@ private final class FakeHealthKitDataSource: HealthKitDataSource, @unchecked Sen
     var workoutBatchResults: [Result<WorkoutDeltaBatch, Error>] = []
     var dailySummaries: [DailyHealthSummary] = []
     var observedAnchors: [Data?] = []
+    var observedDailyLookbackDays: [Int] = []
 
     func isHealthDataAvailable() -> Bool { available }
     func requestReadAuthorization() async throws {}
@@ -72,7 +73,10 @@ private final class FakeHealthKitDataSource: HealthKitDataSource, @unchecked Sen
     }
 
     func fetchDailySummaries(days: Int, referenceDate: Date) async throws -> [DailyHealthSummary] {
-        lock.withLock { dailySummaries }
+        lock.withLock {
+            observedDailyLookbackDays.append(days)
+            return dailySummaries
+        }
     }
 }
 
@@ -194,7 +198,7 @@ private final class FakeWatchScheduler: WatchWorkoutScheduling, @unchecked Senda
     #if canImport(HealthKit)
     let dict = seam.healthKitMetadataDictionary()
     #expect(dict[HKMetadataKeyExternalUUID] as? String == extID.uuidString)
-    #expect(dict[HKMetadataKeySyncIdentifier] as? String == "knurl.strength.\(extID.uuidString.lowercased())")
+    #expect(dict[HKMetadataKeySyncIdentifier] as? String == "ballast.strength.\(extID.uuidString.lowercased())")
     #expect(dict[HKMetadataKeySyncVersion] as? Int == 2)
     #expect(dict[HKMetadataKeyWorkoutBrandName] as? String == "Upper Strength A")
     #expect(dict[HKMetadataKeyIndoorWorkout] as? Bool == true)
@@ -549,7 +553,7 @@ private final class FakeWatchScheduler: WatchWorkoutScheduling, @unchecked Senda
         .failure(WebhookError.transportFailure("offline")),
         .success(200)
     ])
-    let endpoint = URL(string: "https://hooks.example.test/api/hooks/knurl")!
+    let endpoint = URL(string: "https://hooks.example.test/api/hooks/ballast")!
     let dispatcher = WebhookDispatcher(
         configuration: WebhookConfiguration(
             endpointURL: endpoint,
@@ -560,7 +564,7 @@ private final class FakeWatchScheduler: WatchWorkoutScheduling, @unchecked Senda
         transport: transport,
         queueFileURL: tempDir.appendingPathComponent("queue.json")
     )
-    let testSecret = "knurl-test-key"
+    let testSecret = "ballast-test-key"
     try await dispatcher.setSecret(testSecret)
 
     let now = Date(timeIntervalSince1970: 1_796_800_000)
@@ -580,13 +584,13 @@ private final class FakeWatchScheduler: WatchWorkoutScheduling, @unchecked Senda
     #expect(requests.count == 2)
     let req = try #require(requests.last)
     #expect(req.headers["Authorization"] == "Bearer \(testSecret)")
-    let timestamp = try #require(req.headers["X-Knurl-Timestamp"])
+    let timestamp = try #require(req.headers["X-Ballast-Timestamp"])
     let expectedSig = "sha256=" + WebhookDispatcher.hmacSHA256Hex(
         body: req.body,
         timestamp: timestamp,
         secret: testSecret
     )
-    #expect(req.headers["X-Knurl-Signature"] == expectedSig)
+    #expect(req.headers["X-Ballast-Signature"] == expectedSig)
 
     // Plaintext HTTP on non-localhost is rejected.
     #expect(throws: WebhookError.insecureScheme("http")) {

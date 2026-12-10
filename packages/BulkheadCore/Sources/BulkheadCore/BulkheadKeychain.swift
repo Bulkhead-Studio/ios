@@ -1,7 +1,7 @@
 // BulkheadKeychain — Device-local Keychain secret storage with testable in-memory double.
 // INVARIANT: Uses kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly so background wakes work
 // without ever syncing webhook secrets to iCloud or persisting plaintext to UserDefaults.
-// WHY: Single secret storage primitive shared by Knurl webhooks and future Bulkhead vessels.
+// WHY: Single secret storage primitive shared by Ballast webhooks and future Bulkhead vessels.
 
 import Foundation
 import Security
@@ -47,7 +47,7 @@ public extension KeychainStore {
 public final class SecurityKeychainStore: KeychainStore, @unchecked Sendable {
     private let service: String
 
-    public init(service: String = "studio.bulkhead.knurl") {
+    public init(service: String = "studio.bulkhead.ballast") {
         self.service = service
     }
 

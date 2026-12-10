@@ -89,7 +89,7 @@ struct SettingsSheet: View {
                 } header: {
                     Text("Apple Health")
                 } footer: {
-                    Text("Idempotent Dietary* writes via HKMetadataKeySyncIdentifier—zero duplicates, lock-screen safe, and automatically readable by Knurl & Telegraph MCP.")
+                    Text("Idempotent Dietary* writes via HKMetadataKeySyncIdentifier—zero duplicates, lock-screen safe, and automatically readable by Ballast & Telegraph MCP.")
                 }
 
                 Section("Reports") {

@@ -2,12 +2,13 @@
 
 # Telegraph MCP (`tools/telegraph-mcp`)
 
-The **Engine Order Telegraph** between the **Bridge** (Claude, Codex/ChatGPT, Gemini, Grok, T3) and the **Engine Room** (Apple Health + Apple Watch via `Knurl`, `Tare`, and `Gram`).
+The **Engine Order Telegraph** between the **Bridge** (Claude, Codex/ChatGPT, Gemini, Grok, T3) and the **Engine Room** (Apple Health + Apple Watch via `Ballast`, `Tare`, and `Gram`).
 
-- **Zero-dependency Swift 6 binary:** Directly links `../../packages/BulkheadCore` and `../../packages/BulkheadHealth` for zero schema drift and instant native startup.
-- **Read tools:** `get_workouts` (with per-lap `workoutActivities`), `get_daily_summary` (sleep stages, HRV, RHR, VO2max, `Tare` body comp, `Gram` nutrition), `get_sync_status`.
-- **Watch workout write tools:** `schedule_watch_workout` (validates via Apple `WorkoutKit` rules before writing to iCloud `inbox/planned-workouts/` + optional `--cloudkit-nudge`), `list_planned_workouts`, `cancel_planned_workout`.
-- **Gram meal write tools:** `log_gram_meal` (validates macro points & writes to iCloud `inbox/gram-meals/` for idempotent `Gram` ingest + Apple Health `Dietary*` sync), `list_gram_meals`, `cancel_gram_meal`.
+- **Zero-dependency Swift 6 binary:** Directly links `../../packages/BulkheadCore` and `../../packages/BulkheadHealth` via `BallastCommandRouter` for single-source-of-truth physiology scoring and zero schema drift.
+- **Cockpit & read tools:** `get_cockpit_snapshot`, `explain_recovery`, `get_trends`, `get_workouts` (per-lap `workoutActivities`), `get_daily_summary`, `get_sync_status`.
+- **Agentic config & Journal tools:** `get_ballast_config`, `set_ballast_config` (scopes, AI mode, sleep goal, max HR, double-write guard), `log_journal_entry`, `get_journal_impacts`.
+- **Watch workout tools:** `schedule_watch_workout` (Apple `WorkoutKit` validation → iCloud `inbox/planned-workouts/` + optional `--cloudkit-nudge`), `list_planned_workouts`, `cancel_planned_workout`.
+- **Nutrition tools:** `log_gram_meal` / `list_gram_meals` / `cancel_gram_meal` (`Gram`-exclusive `inbox/gram-meals/`); `log_dietary_macros` / `list_dietary_macros` / `cancel_dietary_macros` (Option B `Ballast`-owned `inbox/dietary-entries/`).
 - **Run:**
   ```sh
   swift test

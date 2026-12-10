@@ -1,6 +1,6 @@
 // TelegraphMain — CLI entrypoint for Bulkhead Studio's local Mac MCP server (`telegraph-mcp`).
 // INVARIANT: stdout is strictly reserved for MCP JSON-RPC lines in stdio mode; all logs go to stderr.
-// WHY: Zero-dependency native macOS runtime bridging iCloud Knurl health data and Watch plans to any MCP agent.
+// WHY: Zero-dependency native macOS runtime bridging iCloud Ballast health data and Watch plans to any MCP agent.
 
 import Foundation
 import BulkheadCore
@@ -106,7 +106,7 @@ struct TelegraphMain {
         print("""
         Usage: telegraph-mcp [options]
 
-        Local Mac MCP server bridging Bulkhead Knurl's private iCloud container to AI agents.
+        Local Mac MCP server bridging Bulkhead Ballast's private iCloud container to AI agents.
 
         Options:
           --container <dir>   Override iCloud container Documents directory (or set TELEGRAPH_CONTAINER_DIR)

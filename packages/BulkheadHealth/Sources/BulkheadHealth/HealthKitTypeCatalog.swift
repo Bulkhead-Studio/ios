@@ -1,7 +1,7 @@
 // HealthKitTypeCatalog — Canonical HealthKit type, unit, sleep stage, and activity mappers.
 // INVARIANT: Ported and expanded from legacy Vitality DataTypes; covers recovery, workouts,
 // running dynamics, Tare body composition, Gram dietary macros, and Phase 2 effort scores.
-// WHY: Keeps HealthKit identifier/unit tables in one auditable module across Knurl and tests.
+// WHY: Keeps HealthKit identifier/unit tables in one auditable module across Ballast and tests.
 
 import Foundation
 #if canImport(HealthKit)
@@ -32,6 +32,7 @@ public enum HealthMetricKind: String, CaseIterable, Sendable {
     case height = "height"
     case bodyFatPercentage = "body-fat-percentage"
     case leanBodyMass = "lean-body-mass"
+    case waistCircumference = "waist-circumference"
 
     // Dietary Nutrition (Gram)
     case dietaryEnergy = "dietary-energy"
@@ -71,6 +72,7 @@ public enum HealthMetricKind: String, CaseIterable, Sendable {
         case .height: return .height
         case .bodyFatPercentage: return .bodyFatPercentage
         case .leanBodyMass: return .leanBodyMass
+        case .waistCircumference: return .waistCircumference
         case .dietaryEnergy: return .dietaryEnergyConsumed
         case .dietaryProtein: return .dietaryProtein
         case .dietaryCarbohydrates: return .dietaryCarbohydrates
@@ -112,7 +114,7 @@ public enum HealthMetricKind: String, CaseIterable, Sendable {
             return .gramUnit(with: .kilo)
         case .bmi:
             return .count()
-        case .height:
+        case .height, .waistCircumference:
             return .meterUnit(with: .centi)
         case .dietaryProtein, .dietaryCarbohydrates, .dietaryFatTotal, .dietaryFiber:
             return .gram()
@@ -235,7 +237,7 @@ public enum HealthActivityTypeMapper: Sendable {
     }
 }
 
-public enum KnurlHealthKitPermissions: Sendable {
+public enum BallastHealthKitPermissions: Sendable {
     public static func readTypes() -> Set<HKObjectType> {
         var types = Set<HKObjectType>()
         for metric in HealthMetricKind.allCases {
@@ -250,19 +252,37 @@ public enum KnurlHealthKitPermissions: Sendable {
             types.insert(swimmingDist)
         }
         types.insert(HKObjectType.workoutType())
+        types.insert(HKSeriesType.heartbeat())
         if let sleepType = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) {
             types.insert(sleepType)
+        }
+        if let menstrualType = HKObjectType.categoryType(forIdentifier: .menstrualFlow) {
+            types.insert(menstrualType)
         }
         types.insert(HKObjectType.activitySummaryType())
         return types
     }
 
-    /// Phase 2 seam: Knurl Phase 1 is read-only for Apple Health unless strength writing is enabled.
+    /// Phase 2 seam: Ballast stays read-only unless Strength or opt-in raw-macro MCP writing is enabled.
     public static func phase2StrengthWriteTypes() -> Set<HKSampleType> {
         var types = Set<HKSampleType>()
         types.insert(HKObjectType.workoutType())
         if let effort = HKQuantityType.quantityType(forIdentifier: .workoutEffortScore) {
             types.insert(effort)
+        }
+        return types
+    }
+
+    /// Option B seam: Opt-in raw-macro Dietary* write types for non-Gram Telegraph MCP meal logging.
+    public static func rawMacroDietaryWriteTypes() -> Set<HKSampleType> {
+        var types = Set<HKSampleType>()
+        for metric: HealthMetricKind in [
+            .dietaryEnergy, .dietaryProtein, .dietaryCarbohydrates,
+            .dietaryFatTotal, .dietaryFiber, .dietaryWater
+        ] {
+            if let qt = metric.quantityType {
+                types.insert(qt)
+            }
         }
         return types
     }

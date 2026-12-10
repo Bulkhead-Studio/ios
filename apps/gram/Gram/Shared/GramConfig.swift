@@ -16,7 +16,7 @@ enum GramConfig {
 
     static var iCloudContainerID: String {
         (Bundle.main.object(forInfoDictionaryKey: "GramICloudContainer") as? String)
-            ?? BulkheadContainerLayout.ubiquityContainerIdentifier(vessel: .knurl)
+            ?? BulkheadContainerLayout.ubiquityContainerIdentifier(vessel: .ballast)
     }
 
     static var sharedDefaults: UserDefaults {

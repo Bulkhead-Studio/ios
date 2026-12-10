@@ -1,8 +1,9 @@
-// HealthDeltaSyncEngine — Anchored HealthKit observer & delta sync engine for Knurl.
+// HealthDeltaSyncEngine — Anchored HealthKit observer & delta sync engine for Ballast.
 // INVARIANT: Persists HKQueryAnchor ONLY after atomic container writes succeed; treats
 // HKError.errorDatabaseInaccessible (locked phone) as a clean deferred retry without anchor loss.
-// WHY: Replaces fragile Shortcuts exports with full HKWorkout.workoutActivities laps, recovery,
-// Tare body comp, and Gram nutrition deltas at 0% idle CPU.
+// Automatically backfills 60 days on thin history, deduplicates multi-source sleep, and isolates nocturnal HRV.
+// WHY: Replaces fragile Shortcuts exports with full HKWorkout.workoutActivities laps, nocturnal RMSSD/SDNN,
+// deduped sleep stages, Tare body comp, and Gram nutrition deltas at 0% idle CPU.
 
 import Foundation
 import BulkheadCore
@@ -71,6 +72,10 @@ public struct SyncRunOutcome: Equatable, Sendable {
 
 public actor HealthDeltaSyncEngine {
     public static let workoutAnchorKey = "hk.anchor.workouts.v1"
+    public static let defaultInitialBackfillDays = 60
+    public static let backfillThresholdDays = 30
+    public static let defaultIncrementalForegroundDays = 7
+    public static let defaultIncrementalBackgroundDays = 3
 
     private let dataSource: any HealthKitDataSource
     private let containerStore: any HealthContainerStore
@@ -123,13 +128,13 @@ public actor HealthDeltaSyncEngine {
         return enabled
     }
 
-    public func retryIfNeededOnUnlock(dailyLookbackDays: Int = 7) async -> SyncRunOutcome? {
+    public func retryIfNeededOnUnlock(dailyLookbackDays: Int? = nil) async -> SyncRunOutcome? {
         guard pendingUnlockRetry else { return nil }
         return await syncNow(dailyLookbackDays: dailyLookbackDays, preferBackgroundWebhook: false)
     }
 
     public func syncNow(
-        dailyLookbackDays: Int = 7,
+        dailyLookbackDays: Int? = nil,
         preferBackgroundWebhook: Bool = false,
         now: Date = Date()
     ) async -> SyncRunOutcome {
@@ -173,8 +178,22 @@ public actor HealthDeltaSyncEngine {
                 try anchorStore.saveAnchorData(nextAnchorData, forKey: Self.workoutAnchorKey)
             }
 
+            let resolvedLookbackDays: Int
+            if let explicit = dailyLookbackDays {
+                resolvedLookbackDays = max(1, explicit)
+            } else {
+                let existingDailyCount = (try? containerStore.loadDailySummaries(days: nil, exactDay: nil).count) ?? 0
+                if existingDailyCount < Self.backfillThresholdDays && !preferBackgroundWebhook {
+                    resolvedLookbackDays = Self.defaultInitialBackfillDays
+                } else {
+                    resolvedLookbackDays = preferBackgroundWebhook
+                        ? Self.defaultIncrementalBackgroundDays
+                        : Self.defaultIncrementalForegroundDays
+                }
+            }
+
             let dailySummaries = try await dataSource.fetchDailySummaries(
-                days: max(1, dailyLookbackDays),
+                days: resolvedLookbackDays,
                 referenceDate: now
             )
             for summary in dailySummaries {
@@ -297,7 +316,7 @@ public final class LiveHealthKitDataSource: HealthKitDataSource, @unchecked Send
         guard HKHealthStore.isHealthDataAvailable() else {
             throw HealthSyncError.healthKitUnavailable
         }
-        try await store.requestAuthorization(toShare: [], read: KnurlHealthKitPermissions.readTypes())
+        try await store.requestAuthorization(toShare: [], read: BallastHealthKitPermissions.readTypes())
     }
 
     public func enableBackgroundObservers(onChange: @escaping @Sendable () -> Void) async throws -> Bool {
@@ -315,7 +334,7 @@ public final class LiveHealthKitDataSource: HealthKitDataSource, @unchecked Send
         }
 
         var enabledAny = false
-        for (sampleType, frequency) in KnurlHealthKitPermissions.observedSampleTypes() {
+        for (sampleType, frequency) in BallastHealthKitPermissions.observedSampleTypes() {
             let query = HKObserverQuery(sampleType: sampleType, predicate: nil) { _, completionHandler, error in
                 defer { completionHandler() }
                 if error != nil { return }
@@ -369,6 +388,7 @@ public final class LiveHealthKitDataSource: HealthKitDataSource, @unchecked Send
         let endWindow = calendar.date(byAdding: .day, value: 1, to: todayStart) ?? referenceDate
 
         let sleepByNight = (try? await querySleepByNight(from: startWindow.addingTimeInterval(-12 * 3600), to: endWindow)) ?? [:]
+        let menstrualDays = (try? await queryMenstrualFlowDays(from: startWindow.addingTimeInterval(-21 * 86400), to: endWindow)) ?? []
 
         var summaries: [DailyHealthSummary] = []
         for offset in 0..<max(1, days) {
@@ -377,13 +397,26 @@ public final class LiveHealthKitDataSource: HealthKitDataSource, @unchecked Send
                 continue
             }
             let dayKey = BulkheadHealthCodec.dayString(from: dayStart)
+            let nightSleep = sleepByNight[dayKey]
+            let sleepWindow: (bedtime: Date, wakeTime: Date)? = {
+                guard let bed = nightSleep?.bedtime, let wake = nightSleep?.wakeTime, wake > bed else { return nil }
+                return (bed, wake)
+            }()
 
-            async let hrv = queryDiscreteAverage(.hrv, start: dayStart, end: dayEnd)
+            // Only query beat-to-beat heartbeat series for recent 14 days to keep 60-day backfill fast.
+            let shouldComputeRMSSD = offset < 14
+            async let nocturnalHRV = queryNocturnalHRV(
+                dayStart: dayStart,
+                dayEnd: dayEnd,
+                sleepWindow: sleepWindow,
+                includeHeartbeatSeriesRMSSD: shouldComputeRMSSD
+            )
             async let rhr = queryDiscreteAverage(.restingHeartRate, start: dayStart, end: dayEnd)
             async let vo2 = queryLatestSample(.vo2max, start: dayStart, end: dayEnd)
             async let resp = queryDiscreteAverage(.respiratoryRate, start: dayStart, end: dayEnd)
             async let spo2 = queryDiscreteAverage(.spo2, start: dayStart, end: dayEnd)
             async let temp = queryLatestSample(.wristTemperature, start: dayStart, end: dayEnd)
+            async let daytimeHR = queryDaytimeNonSleepHeartRate(dayStart: dayStart, dayEnd: dayEnd, sleepWindow: sleepWindow)
 
             async let steps = queryCumulativeSum(.steps, start: dayStart, end: dayEnd)
             async let activeKcal = queryCumulativeSum(.activeEnergy, start: dayStart, end: dayEnd)
@@ -395,6 +428,7 @@ public final class LiveHealthKitDataSource: HealthKitDataSource, @unchecked Send
             async let fatPct = queryLatestSample(.bodyFatPercentage, start: dayStart, end: dayEnd)
             async let bmi = queryLatestSample(.bmi, start: dayStart, end: dayEnd)
             async let leanMass = queryLatestSample(.leanBodyMass, start: dayStart, end: dayEnd)
+            async let waistCm = queryLatestSample(.waistCircumference, start: dayStart, end: dayEnd)
 
             async let dietEnergy = queryCumulativeSum(.dietaryEnergy, start: dayStart, end: dayEnd)
             async let dietProtein = queryCumulativeSum(.dietaryProtein, start: dayStart, end: dayEnd)
@@ -403,13 +437,20 @@ public final class LiveHealthKitDataSource: HealthKitDataSource, @unchecked Send
             async let dietFiber = queryCumulativeSum(.dietaryFiber, start: dayStart, end: dayEnd)
             async let dietWater = queryCumulativeSum(.dietaryWater, start: dayStart, end: dayEnd)
 
+            let hrvSelection = await nocturnalHRV
+            let cycleHint = Self.inferCyclePhaseHint(forDayStart: dayStart, menstrualDayStarts: menstrualDays, calendar: calendar)
+
             let recovery = RecoverySummary(
-                hrvSDNNMs: await hrv,
+                hrvSDNNMs: hrvSelection.sdnnMs,
+                hrvRMSSDMs: hrvSelection.rmssdMs,
+                hrvSampleContext: hrvSelection.context,
                 restingHeartRateBPM: await rhr,
                 vo2Max: await vo2,
                 respiratoryRateBPM: await resp,
                 oxygenSaturationPercent: (await spo2).map { $0 * 100.0 },
-                wristTemperatureCelsius: await temp
+                wristTemperatureCelsius: await temp,
+                daytimeAverageHeartRateBPM: await daytimeHR,
+                cyclePhaseHint: cycleHint
             )
 
             let activity = DailyActivitySummary(
@@ -427,6 +468,7 @@ public final class LiveHealthKitDataSource: HealthKitDataSource, @unchecked Send
                 bodyFatPercent: (await fatPct).map { $0 * 100.0 },
                 bmi: await bmi,
                 leanBodyMassKg: await leanMass,
+                waistCircumferenceCm: await waistCm,
                 measuredAt: latestWeight?.date,
                 sourceName: latestWeight?.source
             )
@@ -443,7 +485,7 @@ public final class LiveHealthKitDataSource: HealthKitDataSource, @unchecked Send
             let summary = DailyHealthSummary(
                 day: dayKey,
                 updatedAt: referenceDate,
-                sleep: sleepByNight[dayKey],
+                sleep: nightSleep,
                 recovery: recovery.isEmpty ? nil : recovery,
                 activity: activity.isEmpty ? nil : activity,
                 bodyComposition: bodyComp.isEmpty ? nil : bodyComp,
@@ -622,6 +664,125 @@ public final class LiveHealthKitDataSource: HealthKitDataSource, @unchecked Send
         return (sample.quantity.doubleValue(for: metric.unit), sample.startDate, sample.sourceRevision.source.name)
     }
 
+    private func queryNocturnalHRV(
+        dayStart: Date,
+        dayEnd: Date,
+        sleepWindow: (bedtime: Date, wakeTime: Date)?,
+        includeHeartbeatSeriesRMSSD: Bool
+    ) async -> NocturnalHRVSelection {
+        let queryStart = min(dayStart, sleepWindow?.bedtime ?? dayStart)
+        var sdnnReadings: [TimedHRVReading] = []
+        if let hrvType = HealthMetricKind.hrv.quantityType {
+            let predicate = HKQuery.predicateForSamples(withStart: queryStart, end: dayEnd, options: .strictStartDate)
+            let descriptor = HKSampleQueryDescriptor(
+                predicates: [.quantitySample(type: hrvType, predicate: predicate)],
+                sortDescriptors: [SortDescriptor(\.startDate, order: .forward)],
+                limit: 200
+            )
+            if let samples = try? await descriptor.result(for: store) {
+                sdnnReadings = samples.map {
+                    TimedHRVReading(date: $0.startDate, valueMs: $0.quantity.doubleValue(for: HealthMetricKind.hrv.unit))
+                }
+            }
+        }
+
+        var rmssds: [Double] = []
+        if includeHeartbeatSeriesRMSSD {
+            let windowStart = sleepWindow?.bedtime ?? dayStart
+            let windowEnd = sleepWindow?.wakeTime ?? dayStart.addingTimeInterval(8 * 3600)
+            let predicate = HKQuery.predicateForSamples(withStart: windowStart, end: windowEnd, options: .strictStartDate)
+            let seriesDescriptor = HKSampleQueryDescriptor(
+                predicates: [.heartbeatSeries(predicate)],
+                sortDescriptors: [SortDescriptor(\.startDate, order: .forward)],
+                limit: 16
+            )
+            if let seriesSamples = try? await seriesDescriptor.result(for: store) {
+                for sample in seriesSamples {
+                    let hbDescriptor = HKHeartbeatSeriesQueryDescriptor(sample)
+                    var marks: [HeartbeatMark] = []
+                    do {
+                        for try await beat in hbDescriptor.results(for: store) {
+                            marks.append(HeartbeatMark(
+                                timeIntervalSinceStart: beat.timeIntervalSinceStart,
+                                precededByGap: beat.precededByGap
+                            ))
+                        }
+                    } catch {
+                        continue
+                    }
+                    if let rmssd = NocturnalHRVCalculator.computeRMSSD(beats: marks) {
+                        rmssds.append(rmssd)
+                    }
+                }
+            }
+        }
+
+        return NocturnalHRVCalculator.selectNocturnalHRV(
+            dayStart: dayStart,
+            sleepWindow: sleepWindow,
+            sleepSeriesRMSSDs: rmssds,
+            sdnnSamples: sdnnReadings
+        )
+    }
+
+    private func queryDaytimeNonSleepHeartRate(
+        dayStart: Date,
+        dayEnd: Date,
+        sleepWindow: (bedtime: Date, wakeTime: Date)?
+    ) async -> Double? {
+        let start = max(dayStart, sleepWindow?.wakeTime ?? dayStart.addingTimeInterval(7 * 3600))
+        guard start < dayEnd else { return nil }
+        return await queryDiscreteAverage(.heartRate, start: start, end: dayEnd)
+    }
+
+    private func queryMenstrualFlowDays(from start: Date, to end: Date) async throws -> [Date] {
+        guard let menstrualType = HKCategoryType.categoryType(forIdentifier: .menstrualFlow) else {
+            return []
+        }
+        let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
+        let descriptor = HKSampleQueryDescriptor(
+            predicates: [.categorySample(type: menstrualType, predicate: predicate)],
+            sortDescriptors: [SortDescriptor(\.startDate, order: .forward)],
+            limit: 200
+        )
+        let samples = try await descriptor.result(for: store)
+        let calendar = Calendar.current
+        return Array(Set(samples.map { calendar.startOfDay(for: $0.startDate) })).sorted()
+    }
+
+    public static func inferCyclePhaseHint(
+        forDayStart dayStart: Date,
+        menstrualDayStarts: [Date],
+        calendar: Calendar = .current
+    ) -> String? {
+        guard !menstrualDayStarts.isEmpty else { return nil }
+        let sorted = Array(Set(menstrualDayStarts.map { calendar.startOfDay(for: $0) })).sorted()
+        let target = calendar.startOfDay(for: dayStart)
+        if sorted.contains(target) {
+            return "menstrual"
+        }
+        // Group consecutive flow days (<= 2 day gap) into episodes and measure from the episode's Day 1 onset.
+        let prior = sorted.filter { $0 <= target }
+        guard !prior.isEmpty else { return nil }
+        var episodeOnset = prior[0]
+        for idx in 1..<prior.count {
+            let gap = calendar.dateComponents([.day], from: prior[idx - 1], to: prior[idx]).day ?? 99
+            if gap > 2 {
+                episodeOnset = prior[idx]
+            }
+        }
+        guard let daysSinceOnset = calendar.dateComponents([.day], from: episodeOnset, to: target).day else {
+            return nil
+        }
+        if daysSinceOnset >= 14 && daysSinceOnset <= 28 {
+            return "luteal"
+        }
+        if daysSinceOnset > 0 && daysSinceOnset < 14 {
+            return "follicular"
+        }
+        return nil
+    }
+
     private func querySleepByNight(from start: Date, to end: Date) async throws -> [String: SleepSummary] {
         guard let sleepType = HKCategoryType.categoryType(forIdentifier: .sleepAnalysis) else {
             return [:]
@@ -630,52 +791,24 @@ public final class LiveHealthKitDataSource: HealthKitDataSource, @unchecked Send
         let descriptor = HKSampleQueryDescriptor(
             predicates: [.categorySample(type: sleepType, predicate: predicate)],
             sortDescriptors: [SortDescriptor(\.startDate, order: .forward)],
-            limit: 4000
+            limit: 12000
         )
         let samples = try await descriptor.result(for: store)
 
-        struct Bucket {
-            var deep: Double = 0
-            var rem: Double = 0
-            var core: Double = 0
-            var awake: Double = 0
-            var inBed: Double = 0
-            var unspecified: Double = 0
-        }
-
-        var buckets: [String: Bucket] = [:]
-        let calendar = Calendar.current
-        for sample in samples {
-            let durationHours = sample.endDate.timeIntervalSince(sample.startDate) / 3600.0
-            guard durationHours > 0 else { continue }
-            // Attribute overnight sleep to the wake-up calendar day using +6h shift from evening start.
-            let wakeDayRef = calendar.date(byAdding: .hour, value: 6, to: sample.startDate) ?? sample.endDate
-            let dayKey = BulkheadHealthCodec.dayString(from: wakeDayRef)
-            var b = buckets[dayKey] ?? Bucket()
-            switch HealthActivityTypeMapper.sleepStageName(for: sample.value) {
-            case "asleepDeep": b.deep += durationHours
-            case "asleepREM": b.rem += durationHours
-            case "asleepCore": b.core += durationHours
-            case "awake": b.awake += durationHours
-            case "inBed": b.inBed += durationHours
-            case "asleepUnspecified": b.unspecified += durationHours
-            default: break
+        let rawIntervals: [RawSleepInterval] = samples.compactMap { sample in
+            guard let stage = SleepStageKind(rawValue: HealthActivityTypeMapper.sleepStageName(for: sample.value)) else {
+                return nil
             }
-            buckets[dayKey] = b
-        }
-
-        func round2(_ v: Double) -> Double { (v * 100.0).rounded() / 100.0 }
-        return buckets.mapValues { b in
-            let asleepTotal = b.deep + b.rem + b.core + b.unspecified
-            return SleepSummary(
-                totalHours: round2(asleepTotal),
-                deepHours: round2(b.deep),
-                remHours: round2(b.rem),
-                coreHours: round2(b.core),
-                awakeHours: round2(b.awake),
-                inBedHours: round2(b.inBed)
+            return RawSleepInterval(
+                start: sample.startDate,
+                end: sample.endDate,
+                stage: stage,
+                sourceName: sample.sourceRevision.source.name,
+                sourceBundleID: sample.sourceRevision.source.bundleIdentifier
             )
         }
+
+        return SleepIntervalDeduplicator.aggregateByWakeDay(rawIntervals)
     }
 }
 #endif

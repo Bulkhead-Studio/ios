@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" role="img" aria-labelledby="banner-title banner-desc">
+  <title id="banner-title">Ballast — Bulkhead Studio</title>
+  <desc id="banner-desc">Ballast — Hardware-agnostic Apple Health recovery, strain, sleep &amp; agentic telemetry.</desc>
+  <defs>
+    <linearGradient id="surface" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#11151B"/>
+      <stop offset="100%" stop-color="#090C10"/>
+    </linearGradient>
+    <radialGradient id="aura" gradientUnits="userSpaceOnUse" cx="1040" cy="160" r="210">
+      <stop offset="0%" stop-color="#5AC89B" stop-opacity="0.16"/>
+      <stop offset="55%" stop-color="#D8AA57" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#3F9972" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="metal" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ECEFF4"/>
+      <stop offset="100%" stop-color="#B9C2CE"/>
+    </linearGradient>
+    <linearGradient id="emerald" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#5CE0AA"/>
+      <stop offset="55%" stop-color="#3FB082"/>
+      <stop offset="100%" stop-color="#287C5B"/>
+    </linearGradient>
+    <linearGradient id="brass" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#E7C27A"/>
+      <stop offset="50%" stop-color="#D7A752"/>
+      <stop offset="100%" stop-color="#B98736"/>
+    </linearGradient>
+    <mask id="ballastCut" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <rect width="1024" height="1024" fill="white"/>
+      <circle cx="512" cy="512" r="196" fill="black"/>
+    </mask>
+    <clipPath id="reserveClip">
+      <rect x="316" y="544" width="392" height="180"/>
+    </clipPath>
+    <filter id="barShadow" x="-10%" y="-40%" width="120%" height="200%">
+      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#06090D" flood-opacity="0.55"/>
+    </filter>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="1279" height="319" rx="18" fill="url(#surface)" stroke="#252A35" stroke-width="1"/>
+  <rect x="1" y="1" width="1278" height="318" rx="17.5" fill="url(#aura)"/>
+
+  <!-- Left: Studio kicker + Ballast wordmark + subtitle -->
+  <g transform="translate(92 0)">
+    <circle cx="4" cy="97" r="3.5" fill="#D7A752"/>
+    <text x="16" y="101.5" fill="#6F7B87" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Segoe UI', sans-serif" font-size="12.5" font-weight="600" letter-spacing="3.2">BULKHEAD STUDIO</text>
+    <text x="-3" y="176" fill="#ECEFF4" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Segoe UI', sans-serif" font-size="74" font-weight="700" letter-spacing="-2.4">Ballast</text>
+    <text x="0" y="222" fill="#8F9AA8" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Segoe UI', sans-serif" font-size="21.5" font-weight="400">Hardware-agnostic recovery, strain, sleep &amp; Watch WorkoutKit</text>
+  </g>
+
+  <!-- Right: Ballast Plimsoll Equilibrium Gauge (~148px centered at 1040, 160) -->
+  <g transform="translate(1040 160) scale(0.28) translate(-512 -512)">
+    <path d="M 320 248 H 704 L 776 320 V 704 L 704 776 H 320 L 248 704 V 320 Z" fill="url(#metal)" mask="url(#ballastCut)"/>
+    <!-- Concentric recessed ring track -->
+    <circle cx="512" cy="512" r="160" fill="none" stroke="#1E2632" stroke-width="14"/>
+    <!-- Concentric lower emerald reserve -->
+    <circle cx="512" cy="512" r="154" fill="url(#emerald)" clip-path="url(#reserveClip)"/>
+    <ellipse cx="512" cy="544" rx="150" ry="7" fill="#8CF2C9" fill-opacity="0.45"/>
+    <!-- Floating precision brass Plimsoll equilibrium bar + datum notch -->
+    <g filter="url(#barShadow)">
+      <rect x="304" y="499" width="416" height="26" rx="13" fill="url(#brass)"/>
+      <rect x="501" y="480" width="22" height="64" rx="11" fill="url(#brass)"/>
+    </g>
+  </g>
+</svg>
