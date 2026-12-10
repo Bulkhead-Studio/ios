@@ -75,6 +75,7 @@ struct TrendChartCard: View {
     let weighIns: [HealthWeighIn]
     let audit: HealthArchiveAudit
     let accentColor: Color
+    let goal: WeightGoal
     @Binding var selectedMetric: ChartMetric
     @Binding var selectedRange: TrendRange
     @Binding var scrubbedBucket: TrendBucket?
@@ -107,6 +108,7 @@ struct TrendChartCard: View {
         weighIns: [HealthWeighIn],
         audit: HealthArchiveAudit,
         accentColor: Color,
+        goal: WeightGoal = .disabled,
         selectedMetric: Binding<ChartMetric>,
         selectedRange: Binding<TrendRange>,
         scrubbedBucket: Binding<TrendBucket?>,
@@ -116,6 +118,7 @@ struct TrendChartCard: View {
         self.weighIns = weighIns
         self.audit = audit
         self.accentColor = accentColor
+        self.goal = goal
         self._selectedMetric = selectedMetric
         self._selectedRange = selectedRange
         self._scrubbedBucket = scrubbedBucket
@@ -160,6 +163,8 @@ struct TrendChartCard: View {
             overlay = []
         } else if selectedRange == .all {
             overlay = analysis.window(for: .all).points
+        } else if selectedRange == .quarter {
+            overlay = analysis.window(for: .threeMonths).points
         } else if let firstDate = pairs.first?.bucket.date, let lastDate = pairs.last?.bucket.date {
             let cal = Calendar.current
             let minDay = cal.startOfDay(for: firstDate)
@@ -286,10 +291,9 @@ struct TrendChartCard: View {
                    let delta = badge.delta,
                    let direction = badge.direction {
                     HStack(spacing: 5) {
-                        HStack(spacing: 1.5) {
-                            Capsule().fill(rollingLineColor).frame(width: 3.5, height: 2)
-                            Capsule().fill(rollingLineColor).frame(width: 3.5, height: 2)
-                        }
+                        Image(systemName: direction.chartTrendSymbol)
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(rollingLineColor)
 
                         Text(selectedMetric.formattedValue(latest.rollingAverage))
                             .font(.system(size: 11.5, weight: .semibold, design: .rounded))
@@ -299,18 +303,21 @@ struct TrendChartCard: View {
                         Text("·")
                             .foregroundStyle(.tertiary)
 
-                        Text("\(badge.periodDays)D")
-                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                            .foregroundStyle(.tertiary)
+                        if let mom = trendAnalysis.momentum, selectedMetric == .weight {
+                            Text(selectedMetric.formattedWeeklyRate(mom.ratePerWeek))
+                                .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("\(badge.periodDays)D")
+                                .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                                .foregroundStyle(.tertiary)
 
-                        Image(systemName: directionArrowGlyph(for: direction))
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(.secondary)
-
-                        Text(selectedMetric.formattedSignedDelta(delta))
-                            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(.primary)
+                            Text(selectedMetric.formattedSignedDelta(delta))
+                                .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(.primary)
+                        }
                     }
                     .lineLimit(1)
                     .padding(.horizontal, 9)
@@ -355,14 +362,6 @@ struct TrendChartCard: View {
         }
     }
 
-    private func directionArrowGlyph(for direction: TrendDirection) -> String {
-        switch direction {
-        case .decreasing: return "arrow.down"
-        case .increasing: return "arrow.up"
-        case .steady: return "arrow.right"
-        }
-    }
-
     // MARK: - Compact Metric Switcher Pills
 
     private var metricStrip: some View {
@@ -404,6 +403,12 @@ struct TrendChartCard: View {
         let showsDecimals = yShowsDecimals
 
         return Chart {
+            if selectedMetric == .weight && goal.isEnabled && domain.contains(goal.targetWeightKg) {
+                RuleMark(y: .value("Goal", goal.targetWeightKg))
+                    .lineStyle(StrokeStyle(lineWidth: 1.1, dash: [4, 4]))
+                    .foregroundStyle(BulkheadPalette.gaugeEmerald.opacity(0.65))
+            }
+
             ForEach(pairs, id: \.bucket.id) { item in
                 AreaMark(
                     x: .value("Date", item.bucket.date),

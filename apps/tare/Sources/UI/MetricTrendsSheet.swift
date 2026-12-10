@@ -1,6 +1,6 @@
-// MetricTrendsSheet.swift — Native iOS 26/27 Liquid Glass Trends sheet across all 5 Apple Health Body Measurements.
-// INVARIANT: Liquid Glass stays on header chrome, metric/range controls, and Trends Analysis card; scrolling log rows never stack glass.
-// WHY: Surfaces Bevel-style 7-day rolling curves, multi-period deltas, 30-day projections, and month-filtered logs with neutral non-judgmental styling.
+// MetricTrendsSheet.swift — Native iOS 26/27 Liquid Glass Trends cockpit across all 5 Apple Health Body Measurements.
+// INVARIANT: All MetricTrendEngine calculations stay memoized in @State snapshot (zero recompute during 120 Hz scrubbing); zero stacked glass on scrolling rows.
+// WHY: Delivers period-aware Trends, Goal progress & filtering, Weekly Averages & Dieting Momentum, and dense 5-period sparklines.
 
 import BulkheadUI
 import Charts
@@ -13,19 +13,25 @@ struct MetricTrendsSheet: View {
     @Namespace private var glassNS
 
     let initialMetric: ChartMetric
+    let isEmbeddedTab: Bool
+    var externalMetricSelection: Binding<ChartMetric>?
+    var onOpenSettings: (() -> Void)?
 
-    @State private var selectedMetric: ChartMetric
+    @State private var internalMetric: ChartMetric
     @State private var selectedRange: TrendWindowRange = .thirtyDays
     @State private var pageOffset: Int = 0
     @State private var rawSelectionDate: Date?
     @State private var scrubbedPoint: MetricTrendPoint?
     @State private var selectedMonthKey: String?
+    @State private var showAllWeeks = false
     @State private var showLogSheet = false
+    @State private var showGoalEditor = false
     @State private var snapshot = MetricTrendsSnapshot.empty
 
     private struct MetricTrendsSnapshot {
         let analysis: MetricTrendAnalysis
         let window: MetricTrendWindow
+        let goalProgress: GoalProgressSummary?
         let yDomain: ClosedRange<Double>
         let metricEntries: [(entry: HealthWeighIn, value: Double)]
         let monthBuckets: [(key: String, label: String)]
@@ -34,6 +40,7 @@ struct MetricTrendsSheet: View {
         static let empty = MetricTrendsSnapshot(
             analysis: MetricTrendEngine.analyze([], metric: .weight),
             window: MetricTrendEngine.analyze([], metric: .weight).window(for: .thirtyDays, pageOffset: 0),
+            goalProgress: nil,
             yDomain: 0...100,
             metricEntries: [],
             monthBuckets: [],
@@ -41,16 +48,41 @@ struct MetricTrendsSheet: View {
         )
     }
 
-    init(initialMetric: ChartMetric) {
+    init(
+        initialMetric: ChartMetric = .weight,
+        isEmbeddedTab: Bool = false,
+        externalMetricSelection: Binding<ChartMetric>? = nil,
+        onOpenSettings: (() -> Void)? = nil
+    ) {
         self.initialMetric = initialMetric
-        _selectedMetric = State(initialValue: initialMetric)
+        self.isEmbeddedTab = isEmbeddedTab
+        self.externalMetricSelection = externalMetricSelection
+        self.onOpenSettings = onOpenSettings
+        _internalMetric = State(initialValue: initialMetric)
+    }
+
+    private var selectedMetric: ChartMetric {
+        externalMetricSelection?.wrappedValue ?? internalMetric
+    }
+
+    private func setSelectedMetric(_ metric: ChartMetric) {
+        if let binding = externalMetricSelection {
+            binding.wrappedValue = metric
+        } else {
+            internalMetric = metric
+        }
     }
 
     private var analysis: MetricTrendAnalysis { snapshot.analysis }
     private var currentWindow: MetricTrendWindow { snapshot.window }
+    private var goalProgress: GoalProgressSummary? { snapshot.goalProgress }
     private var yDomain: ClosedRange<Double> { snapshot.yDomain }
     private var monthBuckets: [(key: String, label: String)] { snapshot.monthBuckets }
     private var filteredLogs: [(entry: HealthWeighIn, value: Double)] { snapshot.filteredLogs }
+
+    private var visibleRanges: [TrendWindowRange] {
+        TrendWindowRange.visibleCases(hasGoal: engine.weightGoal.isEnabled)
+    }
 
     private var activeLatestPoint: MetricTrendPoint? {
         if pageOffset > 0 {
@@ -59,11 +91,21 @@ struct MetricTrendsSheet: View {
         return analysis.latestPoint
     }
 
-    private var activeDirection: TrendDirection {
-        if pageOffset > 0 {
-            return analysis.direction(for: currentWindow.points)
+    private var activeWindowDirection: TrendDirection {
+        currentWindow.windowDirection
+    }
+
+    private var activeWindowDelta: Double? {
+        currentWindow.windowDelta
+    }
+
+    private var activeDirectionColor: Color {
+        if selectedMetric == .weight, let gp = goalProgress {
+            if let aligned = gp.goal.isAligned(direction: activeWindowDirection, resolvedPhase: gp.resolvedPhase) {
+                return aligned ? BulkheadPalette.gaugeEmerald : BulkheadPalette.marineBrass
+            }
         }
-        return analysis.overallDirection
+        return .secondary
     }
 
     private var trendTint: Color {
@@ -90,9 +132,38 @@ struct MetricTrendsSheet: View {
     }
 
     private func rebuildSnapshot() {
+        let effectiveRange: TrendWindowRange = (!engine.weightGoal.isEnabled && selectedRange == .goal)
+            ? .thirtyDays
+            : selectedRange
+
         let computedAnalysis = MetricTrendEngine.analyze(engine.weighIns, metric: selectedMetric)
-        let computedWindow = computedAnalysis.window(for: selectedRange, pageOffset: pageOffset)
-        let values = computedWindow.points.flatMap { [$0.rawValue, $0.rollingAverage] }
+        let goalStart = engine.weightGoal.isEnabled ? engine.weightGoal.startDate : nil
+        let computedWindow = computedAnalysis.window(
+            for: effectiveRange,
+            pageOffset: pageOffset,
+            goalStartDate: goalStart
+        )
+
+        let computedGoalProgress: GoalProgressSummary? = selectedMetric == .weight
+            ? WeightGoalEngine.evaluate(goal: engine.weightGoal, analysis: computedAnalysis)
+            : nil
+
+        var values = computedWindow.points.flatMap { [$0.rawValue, $0.rollingAverage] }
+        if selectedMetric == .weight, let gp = computedGoalProgress {
+            // Include target weight in Y-domain on Goal view, or when within 6 kg so the chart never over-squashes.
+            let target = gp.goal.targetWeightKg
+            let nearCurrent = values.min().map { abs(target - $0) <= 6.0 } ?? false
+            let nearMax = values.max().map { abs(target - $0) <= 6.0 } ?? false
+            if effectiveRange == .goal || nearCurrent || nearMax {
+                if gp.resolvedPhase == .maintenance {
+                    values.append(target - gp.goal.maintenanceBandKg)
+                    values.append(target + gp.goal.maintenanceBandKg)
+                } else {
+                    values.append(target)
+                }
+            }
+        }
+
         let domain: ClosedRange<Double>
         if let lo = values.min(), let hi = values.max() {
             let minSpan = max(selectedMetric.noiseDeadband * 4.0, 0.8)
@@ -132,6 +203,7 @@ struct MetricTrendsSheet: View {
         snapshot = MetricTrendsSnapshot(
             analysis: computedAnalysis,
             window: computedWindow,
+            goalProgress: computedGoalProgress,
             yDomain: domain,
             metricEntries: entries,
             monthBuckets: buckets,
@@ -147,7 +219,7 @@ struct MetricTrendsSheet: View {
             VStack(spacing: 0) {
                 headerBar
                     .padding(.horizontal, 18)
-                    .padding(.top, 14)
+                    .padding(.top, isEmbeddedTab ? 8 : 14)
                     .padding(.bottom, 10)
 
                 ScrollView(.vertical, showsIndicators: false) {
@@ -163,9 +235,19 @@ struct MetricTrendsSheet: View {
                         rangeAndPagingBar
                             .padding(.horizontal, 18)
 
+                        if selectedMetric == .weight {
+                            goalProgressSection
+                                .padding(.horizontal, 18)
+                        }
+
+                        if analysis.momentum != nil || !analysis.weeklyAverages.isEmpty {
+                            momentumAndWeeksSection
+                                .padding(.horizontal, 18)
+                        }
+
                         trendsAnalysisSection
                             .padding(.horizontal, 18)
-                            .padding(.top, 6)
+                            .padding(.top, 2)
 
                         recordedLogsSection
                             .padding(.horizontal, 18)
@@ -198,11 +280,18 @@ struct MetricTrendsSheet: View {
         .onChange(of: engine.weighIns) { _, _ in
             rebuildSnapshot()
         }
+        .onChange(of: engine.weightGoal) { _, newGoal in
+            if !newGoal.isEnabled && selectedRange == .goal {
+                selectedRange = .thirtyDays
+            }
+            rebuildSnapshot()
+        }
         .onChange(of: selectedMetric) { _, _ in
             pageOffset = 0
             rawSelectionDate = nil
             scrubbedPoint = nil
             selectedMonthKey = nil
+            showAllWeeks = false
             rebuildSnapshot()
         }
         .onChange(of: selectedRange) { _, _ in
@@ -224,6 +313,10 @@ struct MetricTrendsSheet: View {
                 defaultMode: selectedMetric == .waist ? .attach : .manual
             )
             .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showGoalEditor) {
+            GoalEditorSheet()
+                .presentationDetents([.large])
         }
     }
 
@@ -252,37 +345,86 @@ struct MetricTrendsSheet: View {
 
     private var headerBar: some View {
         GlassEffectContainer(spacing: BulkheadMetrics.glassGroupSpacing) {
-            HStack {
-                Button {
-                    dismiss()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 15, weight: .semibold))
-                        .frame(width: 38, height: 38)
+            HStack(spacing: 10) {
+                if isEmbeddedTab {
+                    Text(selectedMetric.fullTitle)
+                        .font(.system(size: 24, weight: .bold, design: .rounded))
+                        .foregroundStyle(.primary)
+                        .contentTransition(.interpolate)
+
+                    Spacer()
+
+                    Button {
+                        showGoalEditor = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "target")
+                                .font(.system(size: 12.5, weight: .semibold))
+                            Text(engine.weightGoal.isEnabled ? String(format: "%.1f kg", engine.weightGoal.targetWeightKg) : "Goal")
+                                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                        }
+                        .foregroundStyle(engine.weightGoal.isEnabled ? BulkheadPalette.gaugeEmerald : .primary)
+                        .padding(.horizontal, 12)
+                        .frame(height: 38)
+                    }
+                    .buttonStyle(.glass)
+                    .glassEffectID("trends-goal", in: glassNS)
+                    .accessibilityLabel(engine.weightGoal.isEnabled ? "Edit Weight Goal" : "Set Weight Goal")
+
+                    Button {
+                        showLogSheet = true
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 15, weight: .semibold))
+                            .frame(width: 38, height: 38)
+                    }
+                    .buttonStyle(.glass)
+                    .glassEffectID("trends-add", in: glassNS)
+                    .accessibilityLabel("Log \(selectedMetric.fullTitle)")
+
+                    if let onOpenSettings {
+                        Button(action: onOpenSettings) {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.system(size: 14.5, weight: .semibold))
+                                .frame(width: 38, height: 38)
+                        }
+                        .buttonStyle(.glass)
+                        .glassEffectID("trends-settings", in: glassNS)
+                        .accessibilityLabel("Settings")
+                    }
+                } else {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .semibold))
+                            .frame(width: 38, height: 38)
+                    }
+                    .buttonStyle(.glass)
+                    .glassEffectID("trends-close", in: glassNS)
+                    .accessibilityLabel("Close Trends")
+
+                    Spacer()
+
+                    Text(selectedMetric.fullTitle)
+                        .font(.system(size: 17, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.primary)
+                        .contentTransition(.interpolate)
+
+                    Spacer()
+
+                    Button {
+                        showLogSheet = true
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 16, weight: .semibold))
+                            .frame(width: 38, height: 38)
+                    }
+                    .buttonStyle(.glass)
+                    .glassEffectID("trends-add", in: glassNS)
+                    .accessibilityLabel("Log \(selectedMetric.fullTitle)")
                 }
-                .buttonStyle(.glass)
-                .glassEffectID("trends-close", in: glassNS)
-                .accessibilityLabel("Close Trends")
-
-                Spacer()
-
-                Text(selectedMetric.fullTitle)
-                    .font(.system(size: 17, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.primary)
-                    .contentTransition(.interpolate)
-
-                Spacer()
-
-                Button {
-                    showLogSheet = true
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 16, weight: .semibold))
-                        .frame(width: 38, height: 38)
-                }
-                .buttonStyle(.glass)
-                .glassEffectID("trends-add", in: glassNS)
-                .accessibilityLabel("Log \(selectedMetric.fullTitle)")
             }
         }
     }
@@ -297,7 +439,7 @@ struct MetricTrendsSheet: View {
                         let isSelected = metric == selectedMetric
                         let tint = metric.trendLineColor(for: colorScheme)
                         Button {
-                            selectedMetric = metric
+                            setSelectedMetric(metric)
                         } label: {
                             HStack(spacing: 5) {
                                 Image(systemName: metric.icon)
@@ -326,7 +468,7 @@ struct MetricTrendsSheet: View {
         }
     }
 
-    // MARK: - Hero Summary Row
+    // MARK: - Period-Aware Hero Summary Row
 
     private var heroSummaryRow: some View {
         HStack(alignment: .bottom, spacing: 12) {
@@ -348,7 +490,7 @@ struct MetricTrendsSheet: View {
 
                     HStack(spacing: 6) {
                         Text(Self.formatHeroDate(point.date))
-                            .font(.system(size: 14, weight: .medium, design: .rounded))
+                            .font(.system(size: 13.5, weight: .medium, design: .rounded))
                             .foregroundStyle(.secondary)
 
                         if pageOffset > 0 && scrubbedPoint == nil {
@@ -358,9 +500,12 @@ struct MetricTrendsSheet: View {
                                 .font(.system(size: 13, weight: .medium, design: .rounded))
                                 .foregroundStyle(.tertiary)
                         } else {
+                            let displayTrend = scrubbedPoint?.rollingAverage
+                                ?? analysis.latestPoint?.rollingAverage
+                                ?? point.rollingAverage
                             Text("·")
                                 .foregroundStyle(.tertiary)
-                            Text("Trend \(selectedMetric.formattedValue(point.rollingAverage))")
+                            Text("Trend \(selectedMetric.formattedValue(displayTrend))")
                                 .font(.system(size: 13.5, weight: .semibold, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundStyle(trendTint)
@@ -384,14 +529,23 @@ struct MetricTrendsSheet: View {
             Spacer(minLength: 8)
 
             if activeLatestPoint != nil {
-                HStack(spacing: 6) {
-                    Image(systemName: activeDirection.symbolName)
-                        .font(.system(size: 15, weight: .semibold))
-                    Text(activeDirection.label)
-                        .font(.system(size: 15, weight: .semibold, design: .rounded))
+                VStack(alignment: .trailing, spacing: 3) {
+                    HStack(spacing: 5) {
+                        Image(systemName: activeWindowDirection.symbolName)
+                            .font(.system(size: 14, weight: .semibold))
+                        Text(activeWindowDirection.label)
+                            .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                    }
+                    .foregroundStyle(activeDirectionColor)
+
+                    if let delta = activeWindowDelta {
+                        Text("\(selectedMetric.formattedSignedDelta(delta)) · \(currentWindow.range.rawValue)")
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
                 }
-                .foregroundStyle(.secondary)
-                .padding(.bottom, 4)
+                .padding(.bottom, 3)
             }
         }
     }
@@ -416,8 +570,38 @@ struct MetricTrendsSheet: View {
         let domain = yDomain
         let floor = domain.lowerBound
         let latestID = points.last?.id
+        let activeGoal = selectedMetric == .weight ? goalProgress : nil
 
         return Chart {
+            if let gp = activeGoal {
+                let target = gp.goal.targetWeightKg
+                if gp.resolvedPhase == .maintenance {
+                    let lo = max(domain.lowerBound, target - gp.goal.maintenanceBandKg)
+                    let hi = min(domain.upperBound, target + gp.goal.maintenanceBandKg)
+                    if hi > lo {
+                        RectangleMark(
+                            yStart: .value("Band Low", lo),
+                            yEnd: .value("Band High", hi)
+                        )
+                        .foregroundStyle(BulkheadPalette.gaugeEmerald.opacity(colorScheme == .dark ? 0.12 : 0.09))
+                    }
+                }
+                if domain.contains(target) {
+                    RuleMark(y: .value("Goal", target))
+                        .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [5, 4]))
+                        .foregroundStyle(BulkheadPalette.gaugeEmerald.opacity(colorScheme == .dark ? 0.72 : 0.65))
+                        .annotation(position: .top, alignment: .leading) {
+                            Text(String(format: "Goal %.1f", target))
+                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(BulkheadPalette.gaugeEmerald)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(canvasBackground.opacity(0.85), in: Capsule())
+                        }
+                }
+            }
+
             ForEach(points) { point in
                 AreaMark(
                     x: .value("Date", point.date),
@@ -444,7 +628,7 @@ struct MetricTrendsSheet: View {
                     series: .value("Series", "Measured")
                 )
                 .interpolationMethod(.linear)
-                .lineStyle(StrokeStyle(lineWidth: 2.1, lineCap: .round, lineJoin: .round))
+                .lineStyle(StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round))
                 .foregroundStyle(measuredColor)
             }
 
@@ -455,7 +639,7 @@ struct MetricTrendsSheet: View {
                     series: .value("Series", "Trend")
                 )
                 .interpolationMethod(.monotone)
-                .lineStyle(StrokeStyle(lineWidth: 2.2, lineCap: .round, dash: [2.5, 4.5]))
+                .lineStyle(StrokeStyle(lineWidth: 2.3, lineCap: .round, dash: [3, 4.5]))
                 .foregroundStyle(trendTint)
             }
 
@@ -493,12 +677,12 @@ struct MetricTrendsSheet: View {
                 }
             }
         }
-        .chartYScale(domain: yDomain)
+        .chartYScale(domain: domain)
         .chartXAxis {
             AxisMarks(values: .automatic(desiredCount: 5)) { value in
                 AxisValueLabel {
                     if let dt = value.as(Date.self) {
-                        Text(Self.axisLabel(for: dt, range: selectedRange, points: points))
+                        Text(Self.axisLabel(for: dt, range: currentWindow.range, points: points))
                             .font(.system(size: 11, weight: .medium, design: .rounded))
                             .foregroundStyle(.secondary)
                     }
@@ -545,9 +729,9 @@ struct MetricTrendsSheet: View {
                 .font(.system(size: 24, weight: .medium))
                 .foregroundStyle(.tertiary)
             Text(emptyPlaceholderText)
-            .font(.system(size: 13, weight: .medium, design: .rounded))
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
+                .font(.system(size: 13, weight: .medium, design: .rounded))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
         .frame(height: 204)
@@ -564,6 +748,9 @@ struct MetricTrendsSheet: View {
                 return "Only 1 reading in \(span) — needs 2 to plot"
             }
             return "No readings in \(span)"
+        }
+        if currentWindow.range == .goal {
+            return "Log at least 2 days since your goal start date to plot progress"
         }
         return "Log at least 2 days of \(selectedMetric.lowercaseLabel) to plot trends"
     }
@@ -582,7 +769,7 @@ struct MetricTrendsSheet: View {
                 }
 
                 Text("Measured")
-                    .font(.system(size: 12.5, weight: .medium, design: .rounded))
+                    .font(.system(size: 12, weight: .medium, design: .rounded))
                     .foregroundStyle(.secondary)
             }
 
@@ -593,8 +780,8 @@ struct MetricTrendsSheet: View {
                     Capsule().fill(trendTint).frame(width: 4, height: 2)
                 }
 
-                Text("\(selectedMetric.fullTitle) trend")
-                    .font(.system(size: 12.5, weight: .medium, design: .rounded))
+                Text("\(selectedMetric.fullTitle) trend (\(currentWindow.smoothingDays)D)")
+                    .font(.system(size: 12, weight: .medium, design: .rounded))
                     .foregroundStyle(.secondary)
             }
 
@@ -608,39 +795,47 @@ struct MetricTrendsSheet: View {
         }
     }
 
-    // MARK: - Bevel-Style Range & Paging Bar
+    // MARK: - Range & Paging Bar (Includes Goal Filter When Active)
 
     private var rangeAndPagingBar: some View {
-        GlassEffectContainer(spacing: 10) {
-            HStack(spacing: 10) {
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
                 Button {
                     pageOffset += 1
                 } label: {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 13, weight: .semibold))
-                        .frame(width: 36, height: 36)
+                        .frame(width: 34, height: 34)
                 }
                 .buttonStyle(.glass)
                 .glassEffectID("page-back", in: glassNS)
                 .disabled(!currentWindow.canPageBackward)
-                .opacity(currentWindow.canPageBackward ? 1.0 : 0.38)
+                .opacity(currentWindow.canPageBackward ? 1.0 : 0.35)
                 .accessibilityLabel("Previous range")
 
                 HStack(spacing: 2) {
-                    ForEach(TrendWindowRange.allCases) { range in
-                        let isSelected = range == selectedRange
+                    ForEach(visibleRanges) { range in
+                        let isSelected = range == currentWindow.range
                         Button {
                             selectedRange = range
                         } label: {
                             Text(range.rawValue)
-                                .font(.system(size: 13, weight: isSelected ? .bold : .medium, design: .rounded))
-                                .foregroundStyle(isSelected ? .primary : .secondary)
+                                .font(.system(size: 12.5, weight: isSelected ? .bold : .medium, design: .rounded))
+                                .foregroundStyle(
+                                    isSelected
+                                        ? (range == .goal ? BulkheadPalette.gaugeEmerald : .primary)
+                                        : .secondary
+                                )
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 8)
                                 .background {
                                     if isSelected {
                                         Capsule()
-                                            .fill(Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.11))
+                                            .fill(
+                                                range == .goal
+                                                    ? BulkheadPalette.gaugeEmerald.opacity(colorScheme == .dark ? 0.22 : 0.14)
+                                                    : Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.11)
+                                            )
                                     }
                                 }
                         }
@@ -657,49 +852,401 @@ struct MetricTrendsSheet: View {
                 } label: {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 13, weight: .semibold))
-                        .frame(width: 36, height: 36)
+                        .frame(width: 34, height: 34)
                 }
                 .buttonStyle(.glass)
                 .glassEffectID("page-forward", in: glassNS)
                 .disabled(!currentWindow.canPageForward)
-                .opacity(currentWindow.canPageForward ? 1.0 : 0.38)
+                .opacity(currentWindow.canPageForward ? 1.0 : 0.35)
                 .accessibilityLabel("Next range")
             }
         }
     }
 
-    // MARK: - Trends Analysis Card
+    // MARK: - Goal Progress Section
+
+    @ViewBuilder
+    private var goalProgressSection: some View {
+        if let gp = goalProgress {
+            let tint: Color = switch gp.resolvedPhase {
+            case .cutting: BulkheadPalette.gaugeEmerald
+            case .bulking: Color(red: 0.28, green: 0.56, blue: 0.94)
+            case .maintenance: BulkheadPalette.marineBrass
+            }
+
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    HStack(spacing: 5) {
+                        Image(systemName: gp.resolvedPhase.symbolName)
+                            .font(.system(size: 11, weight: .bold))
+                        Text(gp.resolvedPhase.label)
+                            .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                    }
+                    .foregroundStyle(tint)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(tint.opacity(colorScheme == .dark ? 0.18 : 0.12), in: Capsule())
+
+                    Text("Since \(Self.formatHeroDate(gp.goal.startDate))")
+                        .font(.system(size: 12.5, weight: .medium, design: .rounded))
+                        .foregroundStyle(.secondary)
+
+                    Spacer()
+
+                    Button {
+                        showGoalEditor = true
+                    } label: {
+                        Text("Edit")
+                            .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Start")
+                            .font(.system(size: 11, weight: .medium, design: .rounded))
+                            .foregroundStyle(.tertiary)
+                        Text(String(format: "%.1f kg", gp.startWeightKg))
+                            .font(.system(size: 15, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    VStack(alignment: .center, spacing: 2) {
+                        Text("Change")
+                            .font(.system(size: 11, weight: .medium, design: .rounded))
+                            .foregroundStyle(.tertiary)
+                        Text(ChartMetric.weight.formattedSignedDelta(gp.changeSinceStartKg))
+                            .font(.system(size: 16, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.primary)
+                    }
+                    .frame(maxWidth: .infinity)
+
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text("Target")
+                            .font(.system(size: 11, weight: .medium, design: .rounded))
+                            .foregroundStyle(.tertiary)
+                        Text(String(format: "%.1f kg", gp.goal.targetWeightKg))
+                            .font(.system(size: 15, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(tint)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+
+                if let frac = gp.progressFraction {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08))
+                            Capsule()
+                                .fill(tint)
+                                .frame(width: max(8, geo.size.width * frac))
+                        }
+                    }
+                    .frame(height: 6)
+
+                    HStack {
+                        if gp.isGoalReached {
+                            Label("Target reached", systemImage: "checkmark.circle.fill")
+                                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                .foregroundStyle(BulkheadPalette.gaugeEmerald)
+                        } else {
+                            Text(String(format: "%.1f kg to go · %d%%", abs(gp.remainingKg), Int((frac * 100).rounded())))
+                                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        if let weeks = gp.estimatedWeeksRemaining, let eta = gp.estimatedCompletionDate {
+                            Text(String(format: "ETA ~%.1f wks (%@)", weeks, Self.dayMonthFormatter.string(from: eta)))
+                                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(tint)
+                        }
+                    }
+                } else {
+                    HStack(spacing: 6) {
+                        Image(systemName: gp.isWithinMaintenanceBand ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(gp.isWithinMaintenanceBand ? BulkheadPalette.gaugeEmerald : BulkheadPalette.marineBrass)
+                        Text(
+                            gp.isWithinMaintenanceBand
+                                ? String(format: "Inside ±%.1f kg maintenance band", gp.goal.maintenanceBandKg)
+                                : String(format: "%+.1f kg outside ±%.1f kg band", -gp.remainingKg, gp.goal.maintenanceBandKg)
+                        )
+                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(16)
+            .glassEffect(.regular.tint(tint.opacity(0.06)), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        } else {
+            Button {
+                showGoalEditor = true
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "target")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(BulkheadPalette.gaugeEmerald)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Set a Weight Goal")
+                            .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.primary)
+                        Text("Track Cutting, Bulking, or Maintenance with ETA & Goal filter")
+                            .font(.system(size: 12, weight: .medium, design: .rounded))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .background(
+                    Color.primary.opacity(colorScheme == .dark ? 0.055 : 0.04),
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                )
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    // MARK: - Weekly Averages & Dieting Momentum (Item 12)
+
+    private var momentumAndWeeksSection: some View {
+        let weeks = analysis.weeklyAverages
+        let displayedWeeks = showAllWeeks ? weeks : Array(weeks.prefix(6))
+
+        return VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Weekly Averages & Momentum")
+                    .font(.system(size: 19, weight: .bold, design: .rounded))
+                    .foregroundStyle(.primary)
+                Text("Calendar-week means & 14-day rate of change")
+                    .font(.system(size: 12.5, weight: .medium, design: .rounded))
+                    .foregroundStyle(.secondary)
+            }
+
+            VStack(spacing: 0) {
+                if let mom = analysis.momentum {
+                    momentumBanner(mom)
+                        .padding(.bottom, displayedWeeks.isEmpty ? 0 : 12)
+
+                    if !displayedWeeks.isEmpty {
+                        Divider()
+                            .opacity(0.45)
+                            .padding(.bottom, 10)
+                    }
+                }
+
+                if !displayedWeeks.isEmpty {
+                    HStack(spacing: 8) {
+                        Text("Week")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text("Avg")
+                            .frame(width: 78, alignment: .trailing)
+                        Text("WoW")
+                            .frame(width: 96, alignment: .trailing)
+                    }
+                    .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                    .foregroundStyle(.tertiary)
+                    .padding(.bottom, 6)
+
+                    ForEach(Array(displayedWeeks.enumerated()), id: \.element.id) { idx, wk in
+                        if idx > 0 {
+                            Divider()
+                                .opacity(0.35)
+                        }
+
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 5) {
+                                    Text(wk.isCurrentWeek ? "This week" : Self.formatWeekSpan(start: wk.weekStart, end: wk.weekEnd))
+                                        .font(.system(size: 13.5, weight: wk.isCurrentWeek ? .semibold : .medium, design: .rounded))
+                                        .foregroundStyle(wk.isCurrentWeek ? .primary : .secondary)
+                                        .lineLimit(1)
+
+                                    Text("\(wk.dayCount)/7d")
+                                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundStyle(wk.isLowConfidence ? BulkheadPalette.marineBrass : .secondary)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1.5)
+                                        .background(
+                                            (wk.isLowConfidence ? BulkheadPalette.marineBrass : Color.primary)
+                                                .opacity(colorScheme == .dark ? 0.14 : 0.08),
+                                            in: Capsule()
+                                        )
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                            Text(
+                                selectedMetric == .weight
+                                    ? String(format: "%.2f kg", wk.meanValue)
+                                    : selectedMetric.formattedValue(wk.meanValue)
+                            )
+                            .font(.system(size: 14, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.primary)
+                            .frame(width: 78, alignment: .trailing)
+
+                            Group {
+                                if let delta = wk.deltaFromPreviousWeek {
+                                    VStack(alignment: .trailing, spacing: 1) {
+                                        Text(selectedMetric.formattedSignedDelta(delta))
+                                            .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                                            .monospacedDigit()
+                                            .foregroundStyle(deltaColor(for: delta))
+                                        if let pct = wk.percentDeltaFromPreviousWeek, selectedMetric == .weight {
+                                            Text(String(format: "%+.1f%%", pct == 0 ? 0.0 : pct))
+                                                .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                                                .monospacedDigit()
+                                                .foregroundStyle(.tertiary)
+                                        }
+                                    }
+                                } else {
+                                    Text("—")
+                                        .font(.system(size: 13.5, weight: .medium, design: .rounded))
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                            .frame(width: 96, alignment: .trailing)
+                        }
+                        .padding(.vertical, 7)
+                    }
+
+                    if weeks.count > 6 {
+                        Button {
+                            withAnimation(.snappy(duration: 0.25)) {
+                                showAllWeeks.toggle()
+                            }
+                        } label: {
+                            Text(showAllWeeks ? "Show fewer weeks" : "Show all \(weeks.count) weeks")
+                                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                .foregroundStyle(trendTint)
+                                .frame(maxWidth: .infinity)
+                                .padding(.top, 8)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(16)
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        }
+    }
+
+    private func momentumBanner(_ mom: MetricMomentum) -> some View {
+        let rateTint = deltaColor(for: mom.ratePerWeek)
+        let stateTint: Color = switch mom.state {
+        case .accelerating: BulkheadPalette.gaugeEmerald
+        case .steadyPace: trendTint
+        case .slowing, .plateau: BulkheadPalette.marineBrass
+        case .reversing: .secondary
+        }
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Current Momentum")
+                        .font(.system(size: 12, weight: .medium, design: .rounded))
+                        .foregroundStyle(.secondary)
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(selectedMetric.formattedWeeklyRate(mom.ratePerWeek))
+                            .font(.system(size: 22, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(rateTint)
+
+                        if let pct = mom.percentPerWeek {
+                            Text(String(format: "(%+.2f%%/wk)", pct == 0 ? 0.0 : pct))
+                                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                Spacer(minLength: 6)
+
+                HStack(spacing: 4) {
+                    Image(systemName: mom.state.symbolName)
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(mom.state.label)
+                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                }
+                .foregroundStyle(stateTint)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(stateTint.opacity(colorScheme == .dark ? 0.16 : 0.11), in: Capsule())
+            }
+
+            if let kcal = mom.estimatedDailyEnergyBalanceKcal {
+                HStack(spacing: 6) {
+                    Image(systemName: "flame.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(BulkheadPalette.marineBrass)
+                    let signText = kcal == 0 ? "0" : String(format: "%+d", kcal)
+                    Text("Est. daily energy balance: ~\(signText) kcal/day (\(mom.sampleDays)d trend)")
+                        .font(.system(size: 12, weight: .medium, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func deltaColor(for delta: Double) -> Color {
+        if selectedMetric == .weight, let gp = goalProgress {
+            if let aligned = gp.goal.isAligned(deltaKg: delta, resolvedPhase: gp.resolvedPhase, deadband: 0.05) {
+                return aligned ? BulkheadPalette.gaugeEmerald : BulkheadPalette.marineBrass
+            }
+        }
+        return .primary
+    }
+
+    // MARK: - Tightened Trends Analysis Card (Item 6 Fixed!)
 
     private var trendsAnalysisSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text("Trends Analysis")
-                    .font(.system(size: 20, weight: .bold, design: .rounded))
+                    .font(.system(size: 19, weight: .bold, design: .rounded))
                     .foregroundStyle(.primary)
 
                 if let latestDate = analysis.latestPoint?.date {
                     Text("Last data point on \(Self.formatHeroDate(latestDate))")
-                        .font(.system(size: 13, weight: .medium, design: .rounded))
+                        .font(.system(size: 12.5, weight: .medium, design: .rounded))
                         .foregroundStyle(.secondary)
                 } else {
                     Text("No recorded \(selectedMetric.lowercaseLabel) points")
-                        .font(.system(size: 13, weight: .medium, design: .rounded))
+                        .font(.system(size: 12.5, weight: .medium, design: .rounded))
                         .foregroundStyle(.secondary)
                 }
             }
 
             VStack(spacing: 0) {
                 HStack(alignment: .center, spacing: 0) {
-                    VStack(alignment: .leading, spacing: 5) {
+                    VStack(alignment: .leading, spacing: 4) {
                         Text("Last \(selectedMetric.lowercaseLabel) trend")
-                            .font(.system(size: 12.5, weight: .medium, design: .rounded))
+                            .font(.system(size: 12, weight: .medium, design: .rounded))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
 
                         Text(
                             analysis.latestPoint.map { selectedMetric.formattedValue($0.rollingAverage) } ?? "—"
                         )
-                        .font(.system(size: 24, weight: .bold, design: .rounded))
+                        .font(.system(size: 23, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(.primary)
                         .contentTransition(.numericText())
@@ -708,83 +1255,115 @@ struct MetricTrendsSheet: View {
 
                     Rectangle()
                         .fill(Color.primary.opacity(0.10))
-                        .frame(width: 1, height: 46)
-                        .padding(.horizontal, 14)
+                        .frame(width: 1, height: 42)
+                        .padding(.horizontal, 12)
 
-                    VStack(alignment: .leading, spacing: 5) {
+                    VStack(alignment: .leading, spacing: 4) {
                         Text("30-day projection")
-                            .font(.system(size: 12.5, weight: .medium, design: .rounded))
+                            .font(.system(size: 12, weight: .medium, design: .rounded))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
 
                         Text(
                             analysis.projected30DayValue.map { selectedMetric.formattedValue($0) } ?? "—"
                         )
-                        .font(.system(size: 24, weight: .bold, design: .rounded))
+                        .font(.system(size: 23, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(.primary)
                         .contentTransition(.numericText())
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(.bottom, 16)
+                .padding(.bottom, 14)
 
                 HStack(spacing: 8) {
                     Text("Period")
-                        .frame(width: 68, alignment: .leading)
+                        .frame(width: 58, alignment: .leading)
                     Text("Change")
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    Text("Pace")
+                        .frame(width: 68, alignment: .trailing)
                     Text("Trend")
-                        .frame(width: 76, alignment: .leading)
+                        .frame(width: 100, alignment: .trailing)
                 }
-                .font(.system(size: 12, weight: .medium, design: .rounded))
+                .font(.system(size: 11.5, weight: .medium, design: .rounded))
                 .foregroundStyle(.tertiary)
-                .padding(.bottom, 8)
+                .padding(.bottom, 6)
 
                 ForEach(Array(analysis.periods.enumerated()), id: \.element.id) { index, row in
                     if index > 0 {
                         Divider()
-                            .opacity(0.45)
+                            .opacity(0.4)
                     }
 
                     HStack(spacing: 8) {
                         Text(row.label)
-                            .font(.system(size: 14.5, weight: .medium, design: .rounded))
+                            .font(.system(size: 13.5, weight: .medium, design: .rounded))
                             .foregroundStyle(.secondary)
-                            .frame(width: 68, alignment: .leading)
+                            .frame(width: 58, alignment: .leading)
 
-                        HStack(spacing: 6) {
+                        HStack(spacing: 5) {
                             if let delta = row.delta, let dir = row.direction {
                                 Image(systemName: dir.symbolName)
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(.secondary)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(periodRowTint(delta: delta))
 
                                 Text(selectedMetric.formattedSignedDelta(delta))
-                                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                                    .font(.system(size: 14, weight: .semibold, design: .rounded))
                                     .monospacedDigit()
                                     .foregroundStyle(.primary)
                             } else {
                                 Text("—")
-                                    .font(.system(size: 15, weight: .medium, design: .rounded))
+                                    .font(.system(size: 14, weight: .medium, design: .rounded))
                                     .foregroundStyle(.tertiary)
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
 
-                        TrendSparkline(points: row.sparklinePoints, colorScheme: colorScheme)
-                            .frame(width: 76, height: 22)
+                        Group {
+                            if let rate = row.weeklyRate {
+                                Text(compactRateString(rate))
+                                    .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text("—")
+                                    .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                        .frame(width: 68, alignment: .trailing)
+
+                        TrendSparkline(points: row.sparklinePoints, tint: trendTint, colorScheme: colorScheme)
+                            .frame(width: 100, height: 22)
                     }
-                    .padding(.vertical, 11)
+                    .padding(.vertical, 8)
                 }
             }
-            .padding(18)
+            .padding(16)
             .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
 
-            Text("Based on 7-day rolling averages for the selected period.")
-                .font(.system(size: 12, weight: .medium, design: .rounded))
+            Text("Based on 7-day rolling averages across each lookback window.")
+                .font(.system(size: 11.5, weight: .medium, design: .rounded))
                 .foregroundStyle(.tertiary)
                 .frame(maxWidth: .infinity, alignment: .center)
         }
+    }
+
+    private func periodRowTint(delta: Double) -> Color {
+        if selectedMetric == .weight, let gp = goalProgress {
+            if let aligned = gp.goal.isAligned(deltaKg: delta, resolvedPhase: gp.resolvedPhase, deadband: 0.05) {
+                return aligned ? BulkheadPalette.gaugeEmerald : BulkheadPalette.marineBrass
+            }
+        }
+        return .secondary
+    }
+
+    private func compactRateString(_ ratePerWeek: Double) -> String {
+        let rounded = (ratePerWeek * 10.0).rounded() / 10.0
+        let clean = rounded == 0 ? 0.0 : rounded
+        let num = clean == 0 ? "0.0" : String(format: "%+.1f", clean)
+        return "\(num)/wk"
     }
 
     // MARK: - Recorded Logs Section
@@ -795,7 +1374,7 @@ struct MetricTrendsSheet: View {
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("Recorded Logs")
-                    .font(.system(size: 20, weight: .bold, design: .rounded))
+                    .font(.system(size: 19, weight: .bold, design: .rounded))
                     .foregroundStyle(.primary)
 
                 Spacer()
@@ -855,7 +1434,7 @@ struct MetricTrendsSheet: View {
                         .background(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08), in: Circle())
                 }
                 .padding(.horizontal, 16)
-                .padding(.vertical, 14)
+                .padding(.vertical, 13)
                 .overlay(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .strokeBorder(
@@ -883,9 +1462,9 @@ struct MetricTrendsSheet: View {
                                         ? String(format: "%.2f kg", item.value)
                                         : selectedMetric.formattedValue(item.value)
                                 )
-                                    .font(.system(size: 17, weight: .semibold, design: .rounded))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.primary)
+                                .font(.system(size: 17, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(.primary)
 
                                 Text(Self.formatLogTimestamp(item.entry.date))
                                     .font(.system(size: 12.5, weight: .medium, design: .rounded))
@@ -910,7 +1489,7 @@ struct MetricTrendsSheet: View {
                             )
                         }
                         .padding(.horizontal, 16)
-                        .padding(.vertical, 12)
+                        .padding(.vertical, 11)
                         .background(
                             Color.primary.opacity(colorScheme == .dark ? 0.065 : 0.045),
                             in: RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -988,12 +1567,24 @@ struct MetricTrendsSheet: View {
         return "\(fmt.string(from: start)) – \(fmt.string(from: end))"
     }
 
+    private static func formatWeekSpan(start: Date, end: Date) -> String {
+        "\(dayMonthFormatter.string(from: start))–\(dayMonthFormatter.string(from: end))"
+    }
+
     private static func axisLabel(for date: Date, range: TrendWindowRange, points: [MetricTrendPoint]) -> String {
         switch range {
         case .thirtyDays, .threeMonths, .sixMonths:
             return dayMonthFormatter.string(from: date)
         case .oneYear:
             return monthShortFormatter.string(from: date)
+        case .goal:
+            let spanDays: Double
+            if let first = points.first?.date, let last = points.last?.date {
+                spanDays = last.timeIntervalSince(first) / 86_400.0
+            } else {
+                spanDays = 0
+            }
+            return (spanDays > 200 ? monthShortFormatter : dayMonthFormatter).string(from: date)
         case .all:
             let spanDays: Double
             if let first = points.first?.date, let last = points.last?.date {
@@ -1010,6 +1601,7 @@ struct MetricTrendsSheet: View {
 
 private struct TrendSparkline: View {
     let points: [MetricTrendPoint]
+    let tint: Color
     let colorScheme: ColorScheme
 
     private var yDomain: ClosedRange<Double> {
@@ -1021,19 +1613,21 @@ private struct TrendSparkline: View {
     }
 
     var body: some View {
+        let domain = yDomain
+        let floor = domain.lowerBound
         if points.count >= 2 {
             Chart(points) { point in
                 AreaMark(
                     x: .value("Date", point.date),
-                    yStart: .value("Floor", yDomain.lowerBound),
+                    yStart: .value("Floor", floor),
                     yEnd: .value("Trend", point.rollingAverage)
                 )
                 .interpolationMethod(.monotone)
                 .foregroundStyle(
                     LinearGradient(
                         colors: [
-                            Color.secondary.opacity(colorScheme == .dark ? 0.24 : 0.16),
-                            Color.secondary.opacity(0.0)
+                            tint.opacity(colorScheme == .dark ? 0.24 : 0.16),
+                            tint.opacity(0.0)
                         ],
                         startPoint: .top,
                         endPoint: .bottom
@@ -1045,10 +1639,10 @@ private struct TrendSparkline: View {
                     y: .value("Trend", point.rollingAverage)
                 )
                 .interpolationMethod(.monotone)
-                .lineStyle(StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
-                .foregroundStyle(Color.secondary.opacity(colorScheme == .dark ? 0.78 : 0.72))
+                .lineStyle(StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round))
+                .foregroundStyle(tint.opacity(colorScheme == .dark ? 0.85 : 0.78))
             }
-            .chartYScale(domain: yDomain)
+            .chartYScale(domain: domain)
             .chartXAxis(.hidden)
             .chartYAxis(.hidden)
             .chartLegend(.hidden)

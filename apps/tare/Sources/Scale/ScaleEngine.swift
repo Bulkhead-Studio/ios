@@ -49,6 +49,7 @@ final class ScaleEngine: NSObject {
     private(set) var guardSettings: WeighInGuardSettings
     private(set) var heldWeighIns: [HeldWeighIn]
     private(set) var baselineHistory: [BaselineWeightPoint]
+    private(set) var weightGoal: WeightGoal
     var pendingOpenHeldSheet: Bool = false
     var profile: UserProfile
 
@@ -90,6 +91,26 @@ final class ScaleEngine: NSObject {
         return weighIns[0].weightKg - weighIns[1].weightKg
     }
 
+    var latestWaistEntry: (waistCm: Double, date: Date)? {
+        for item in weighIns {
+            if let waist = item.waistCm {
+                return (waist, item.date)
+            }
+        }
+        return nil
+    }
+
+    var currentSmartTapeEstimate: TapeBodyFatEstimate? {
+        guard let latestWaist = latestWaistEntry else { return nil }
+        return SmartBodyFat.estimate(
+            waistCm: latestWaist.waistCm,
+            heightCm: profile.heightCm,
+            sex: profile.sex,
+            neckCm: profile.calibrationNeckCm,
+            hipCm: profile.calibrationHipCm
+        )
+    }
+
     /// Suggested calibration offset so Tare matches the most recent external app (e.g. Poise / Feelfit) in Apple Health.
     var suggestedExternalCalibration: (sourceName: String, targetFat: Double, newOffset: Double)? {
         guard let ext = audit.latestExternalFat ?? health.loadCachedExternalFat(),
@@ -127,6 +148,7 @@ final class ScaleEngine: NSObject {
         self.guardSettings = health.loadGuardSettings()
         self.heldWeighIns = health.loadHeldWeighIns()
         self.baselineHistory = health.loadBaselineHistory()
+        self.weightGoal = health.loadWeightGoal()
         super.init()
 
         let savedDriver = ScaleDriverRegistry.driver(id: UserDefaults.standard.string(forKey: Keys.driverID))
@@ -197,7 +219,12 @@ final class ScaleEngine: NSObject {
 
     func attachWaist(_ waistCm: Double, to weighIn: HealthWeighIn) async -> Bool {
         let ok = await health.attachWaist(waistCm, to: weighIn)
-        if ok { await reloadFromHealth() }
+        if ok {
+            if profile.smartBodyFatEnabled {
+                applySmartBodyFatAnchor(waistCm: waistCm, date: weighIn.date)
+            }
+            await reloadFromHealth()
+        }
         return ok
     }
 
@@ -222,6 +249,9 @@ final class ScaleEngine: NSObject {
         let ok = await health.saveLockedSafe(pending, userEntered: true)
         if ok {
             recordBaselinePoint(date: date, weightKg: weightKg)
+            if let waistCm, profile.smartBodyFatEnabled {
+                applySmartBodyFatAnchor(waistCm: waistCm, date: date)
+            }
             syncCount += 1
             await reloadFromHealth()
         }
@@ -231,6 +261,65 @@ final class ScaleEngine: NSObject {
     func updateProfile(_ updated: UserProfile) {
         profile = updated
         health.saveCachedProfile(updated)
+    }
+
+    func updateWeightGoal(_ updated: WeightGoal) {
+        let normalized = WeightGoal(
+            isEnabled: updated.isEnabled,
+            targetWeightKg: updated.targetWeightKg,
+            startDate: Calendar.current.startOfDay(for: updated.startDate),
+            phasePreference: updated.phasePreference,
+            maintenanceBandKg: updated.maintenanceBandKg
+        )
+        weightGoal = normalized
+        health.saveWeightGoal(normalized)
+    }
+
+    func clearWeightGoal() {
+        var cleared = weightGoal
+        cleared.isEnabled = false
+        weightGoal = cleared
+        health.saveWeightGoal(cleared)
+    }
+
+    /// Re-anchors scale BIA offset to anthropometric tape measurements (U.S. Navy or Apple Health RFM) when Smart Body Fat is enabled.
+    @discardableResult
+    func applySmartBodyFatAnchor(waistCm: Double? = nil, date: Date = Date()) -> TapeBodyFatEstimate? {
+        let resolvedWaist = waistCm ?? latestWaistEntry?.waistCm
+        guard let resolvedWaist,
+              let estimate = SmartBodyFat.estimate(
+                waistCm: resolvedWaist,
+                heightCm: profile.heightCm,
+                sex: profile.sex,
+                neckCm: profile.calibrationNeckCm,
+                hipCm: profile.calibrationHipCm
+              ) else {
+            return nil
+        }
+
+        if let diag = lastImpedanceDiagnostic,
+           let newOffset = SmartBodyFat.anchoredOffset(
+            targetFatPercent: estimate.bodyFatPercent,
+            weightKg: diag.weightKg,
+            impedanceOhm: diag.impedanceOhm,
+            profile: profile
+           ) {
+            var updated = profile
+            updated.bodyFatOffsetPercent = newOffset
+            updated.hasCalibratedBaseline = true
+            updated.lastTapeAnchor = TapeFatAnchor(
+                date: date,
+                estimatedFatPercent: estimate.bodyFatPercent,
+                method: estimate.method,
+                waistCm: resolvedWaist,
+                appliedOffsetPercent: newOffset
+            )
+            pendingTargetFatPercent = nil
+            updateProfile(updated)
+        } else {
+            pendingTargetFatPercent = estimate.bodyFatPercent
+        }
+        return estimate
     }
 
     // MARK: - Wrong-Person Guard & Held Weigh-Ins
@@ -481,7 +570,9 @@ final class ScaleEngine: NSObject {
     // MARK: - Commit Stable Reading
 
     private func commitStableSample(_ sample: ScaleSample) {
-        guard !sessionCommitted, sample.weightKg > 15 else { return }
+        // Accept readings >= 2.0 kg so lightweight test objects, pets, or luggage hit WeighInGuard
+        // and surface in Held for Review instead of being silently dropped before evaluation.
+        guard !sessionCommitted, sample.weightKg >= WeighInGuard.minimumDetectableWeightKg else { return }
 
         // Local-only same-weight 25s dedup avoids double-saving repeated lock frames AND avoids locked HKQuery reads,
         // while letting the primary user weigh in right after a held guest reading.
@@ -784,7 +875,7 @@ extension ScaleEngine: CBPeripheralDelegate {
             }
 
             if let sample = output.sample {
-                if !sessionCommitted && sample.weightKg > 2.0 {
+                if !sessionCommitted && sample.weightKg >= WeighInGuard.minimumDetectableWeightKg {
                     liveWeightKg = sample.weightKg
                     if let z = sample.impedanceOhm { liveImpedanceOhm = z }
                     phase = .measuring
@@ -842,6 +933,16 @@ extension ScaleEngine {
         heldWeighIns = [
             HeldWeighIn(
                 id: UUID(),
+                date: now.addingTimeInterval(-360),
+                weightKg: 4.20,
+                impedanceOhm: nil,
+                baselineKg: baseKg,
+                deltaKg: 4.20 - baseKg,
+                thresholdKg: threshKg,
+                capturedInBackground: false
+            ),
+            HeldWeighIn(
+                id: UUID(),
                 date: now.addingTimeInterval(-1200),
                 weightKg: 61.40,
                 impedanceOhm: 515,
@@ -851,6 +952,13 @@ extension ScaleEngine {
                 capturedInBackground: true
             )
         ]
+        weightGoal = WeightGoal(
+            isEnabled: true,
+            targetWeightKg: 74.5,
+            startDate: cal.date(byAdding: .day, value: -45, to: now) ?? now,
+            phasePreference: .auto,
+            maintenanceBandKg: 1.0
+        )
         let earliest = synthetic.last?.date ?? now
         let latest = synthetic.first?.date ?? now
         audit = HealthArchiveAudit(

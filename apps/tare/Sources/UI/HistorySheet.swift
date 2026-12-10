@@ -8,10 +8,20 @@ import SwiftUI
 struct HistorySheet: View {
     @Environment(ScaleEngine.self) private var engine
     @Environment(\.dismiss) private var dismiss
+
+    let isEmbeddedTab: Bool
+    var onOpenSettings: (() -> Void)?
+
     @State private var readOnlyNotice: String?
     @State private var attachTarget: HealthWeighIn?
+    @State private var showLogSheet = false
     @State private var approvingIDs: Set<UUID> = []
     @State private var heldSyncError: String?
+
+    init(isEmbeddedTab: Bool = false, onOpenSettings: (() -> Void)? = nil) {
+        self.isEmbeddedTab = isEmbeddedTab
+        self.onOpenSettings = onOpenSettings
+    }
 
     var body: some View {
         NavigationStack {
@@ -230,16 +240,38 @@ struct HistorySheet: View {
                 }
             }
             .navigationTitle("History")
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarTitleDisplayMode(isEmbeddedTab ? .large : .inline)
             .refreshable {
                 await engine.reloadFromHealth()
             }
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button { dismiss() } label: {
-                        Image(systemName: "checkmark")
+                if isEmbeddedTab {
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        Button {
+                            showLogSheet = true
+                        } label: {
+                            Image(systemName: "plus")
+                        }
+                        .accessibilityLabel("Log Measurement")
+
+                        if let onOpenSettings {
+                            Button(action: onOpenSettings) {
+                                Image(systemName: "slider.horizontal.3")
+                            }
+                            .accessibilityLabel("Settings")
+                        }
+                    }
+                } else {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button { dismiss() } label: {
+                            Image(systemName: "checkmark")
+                        }
                     }
                 }
+            }
+            .sheet(isPresented: $showLogSheet) {
+                LogMeasurementSheet()
+                    .presentationDetents([.medium, .large])
             }
             .sheet(item: $attachTarget) { target in
                 LogMeasurementSheet(attachTo: target)

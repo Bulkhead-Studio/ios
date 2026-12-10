@@ -99,6 +99,7 @@ final class HealthRepository: @unchecked Sendable {
         static let guardSettings = "tare.guardSettings.v1"
         static let heldWeighIns = "tare.heldWeighIns.v1"
         static let baselineHistory = "tare.baselineHistory.v1"
+        static let weightGoal = "tare.weightGoal.v1"
     }
 
     var isAvailable: Bool { HKHealthStore.isHealthDataAvailable() }
@@ -233,6 +234,20 @@ final class HealthRepository: @unchecked Sendable {
         let bounded = Array(points.prefix(WeighInGuard.maxBaselineHistoryCount))
         if let data = try? JSONEncoder().encode(bounded) {
             UserDefaults.standard.set(data, forKey: Keys.baselineHistory)
+        }
+    }
+
+    func loadWeightGoal() -> WeightGoal {
+        guard let data = UserDefaults.standard.data(forKey: Keys.weightGoal),
+              let goal = try? JSONDecoder().decode(WeightGoal.self, from: data) else {
+            return .disabled
+        }
+        return goal
+    }
+
+    func saveWeightGoal(_ goal: WeightGoal) {
+        if let data = try? JSONEncoder().encode(goal) {
+            UserDefaults.standard.set(data, forKey: Keys.weightGoal)
         }
     }
 

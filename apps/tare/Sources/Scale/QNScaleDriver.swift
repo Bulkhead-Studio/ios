@@ -186,7 +186,7 @@ enum BodyFatFormula: String, Codable, CaseIterable, Identifiable, Sendable {
     var label: String {
         switch self {
         case .learned: return "Matched to History"
-        case .yolanda: return "Yolanda / Feelfit"
+        case .yolanda: return "Standard BIA"
         case .jebb: return "Jebb (2000)"
         }
     }
@@ -215,6 +215,14 @@ struct UserProfile: Codable, Equatable, Sendable {
     var hasCalibratedBaseline: Bool
     /// Optional high-R² personal curve fitted on-device from prior Apple Health records.
     var learnedBaseline: LearnedBaseline?
+    /// Opt-in Smart Body Fat mode: anchors daily scale BIA consistency to periodic anthropometric tape measurements.
+    var smartBodyFatEnabled: Bool
+    /// Optional local calibration neck circumference (cm) for U.S. Navy body fat anchor (Apple Health has no neck type).
+    var calibrationNeckCm: Double?
+    /// Optional local calibration hip circumference (cm) for female U.S. Navy body fat anchor (Apple Health has no hip type).
+    var calibrationHipCm: Double?
+    /// Most recent tape anchor applied to scale BIA calibration.
+    var lastTapeAnchor: TapeFatAnchor?
 
     static let `default` = UserProfile(
         heightCm: 175,
@@ -224,7 +232,11 @@ struct UserProfile: Codable, Equatable, Sendable {
         formula: .yolanda,
         bodyFatOffsetPercent: 0,
         hasCalibratedBaseline: false,
-        learnedBaseline: nil
+        learnedBaseline: nil,
+        smartBodyFatEnabled: false,
+        calibrationNeckCm: nil,
+        calibrationHipCm: nil,
+        lastTapeAnchor: nil
     )
 
     init(
@@ -235,7 +247,11 @@ struct UserProfile: Codable, Equatable, Sendable {
         formula: BodyFatFormula = .yolanda,
         bodyFatOffsetPercent: Double = 0,
         hasCalibratedBaseline: Bool = false,
-        learnedBaseline: LearnedBaseline? = nil
+        learnedBaseline: LearnedBaseline? = nil,
+        smartBodyFatEnabled: Bool = false,
+        calibrationNeckCm: Double? = nil,
+        calibrationHipCm: Double? = nil,
+        lastTapeAnchor: TapeFatAnchor? = nil
     ) {
         self.heightCm = heightCm
         self.ageYears = ageYears
@@ -245,6 +261,10 @@ struct UserProfile: Codable, Equatable, Sendable {
         self.bodyFatOffsetPercent = bodyFatOffsetPercent
         self.hasCalibratedBaseline = hasCalibratedBaseline
         self.learnedBaseline = learnedBaseline
+        self.smartBodyFatEnabled = smartBodyFatEnabled
+        self.calibrationNeckCm = calibrationNeckCm
+        self.calibrationHipCm = calibrationHipCm
+        self.lastTapeAnchor = lastTapeAnchor
     }
 
     init(from decoder: Decoder) throws {
@@ -258,6 +278,10 @@ struct UserProfile: Codable, Equatable, Sendable {
         bodyFatOffsetPercent = try c.decodeIfPresent(Double.self, forKey: .bodyFatOffsetPercent) ?? d.bodyFatOffsetPercent
         hasCalibratedBaseline = try c.decodeIfPresent(Bool.self, forKey: .hasCalibratedBaseline) ?? d.hasCalibratedBaseline
         learnedBaseline = try c.decodeIfPresent(LearnedBaseline.self, forKey: .learnedBaseline)
+        smartBodyFatEnabled = try c.decodeIfPresent(Bool.self, forKey: .smartBodyFatEnabled) ?? false
+        calibrationNeckCm = try c.decodeIfPresent(Double.self, forKey: .calibrationNeckCm)
+        calibrationHipCm = try c.decodeIfPresent(Double.self, forKey: .calibrationHipCm)
+        lastTapeAnchor = try c.decodeIfPresent(TapeFatAnchor.self, forKey: .lastTapeAnchor)
     }
 }
 

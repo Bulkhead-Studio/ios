@@ -136,6 +136,8 @@ struct HeldWeighIn: Codable, Equatable, Identifiable, Sendable {
 }
 
 enum WeighInGuard {
+    static let minimumDetectableWeightKg: Double = 2.0
+    static let minimumBaselineWeightKg: Double = 15.0
     static let maxBaselineHistoryCount = 20
     static let maxHeldWeighInsCount = 50
     static let recentWindowDays: Double = 14.0
@@ -160,6 +162,14 @@ enum WeighInGuard {
             referenceDate: sampleDate,
             settings: settings
         ) else {
+            // Even on cold start (no baseline yet), quarantine sub-15 kg objects (pets, luggage, test weights).
+            if weightKg < minimumBaselineWeightKg {
+                return .hold(
+                    baselineKg: minimumBaselineWeightKg,
+                    deltaKg: weightKg - minimumBaselineWeightKg,
+                    thresholdKg: 0.0
+                )
+            }
             return .accept(baselineKg: nil, thresholdKg: nil)
         }
 
