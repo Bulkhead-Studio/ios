@@ -10,6 +10,7 @@ usage() {
 Usage: deploy-wifi.sh <app-dir> <scheme> [bundle-id] [options]
 
 Options:
+  --release              Build optimized Release (-O WMO) signed with Apple Development for daily-driver Wi-Fi installs
   --console              Attach console logs on launch
   --allow-dev-bundle-id  Allow installing fallback studio.bulkhead.dev.* / com.example.* bundle IDs
   --replace-duplicate    Uninstall conflicting developer-built duplicate(s) with the same app name before installing
@@ -20,6 +21,7 @@ EOF
 }
 
 POSITIONAL=()
+BUILD_CONFIG="Debug"
 CONSOLE_FLAG=0
 ALLOW_DEV_BUNDLE_ID=0
 REPLACE_DUPLICATE=0
@@ -29,6 +31,10 @@ while [[ $# -gt 0 ]]; do
     -h|--help)
       usage
       exit 0
+      ;;
+    --release)
+      BUILD_CONFIG="Release"
+      shift
       ;;
     --console)
       CONSOLE_FLAG=1
@@ -164,17 +170,21 @@ if [[ -n "$ASC_KEY_PATH" && -n "$ASC_KEY_ID" && -n "$ASC_ISSUER_ID" ]]; then
   )
 fi
 
+if [[ "$BUILD_CONFIG" == "Release" ]]; then
+  XCODEBUILD_EXTRA_ARGS+=(CODE_SIGN_IDENTITY="Apple Development")
+fi
+
 cd "$REPO_ROOT/$APP_DIR"
 
 xcodegen generate
-xcodebuild -scheme "$SCHEME" -configuration Debug \
+xcodebuild -scheme "$SCHEME" -configuration "$BUILD_CONFIG" \
   -destination 'generic/platform=iOS' \
   -derivedDataPath .build/ios \
   -allowProvisioningUpdates \
   ${XCODEBUILD_EXTRA_ARGS[@]+"${XCODEBUILD_EXTRA_ARGS[@]}"} \
   build
 
-APP_BUNDLE=".build/ios/Build/Products/Debug-iphoneos/${SCHEME}.app"
+APP_BUNDLE=".build/ios/Build/Products/${BUILD_CONFIG}-iphoneos/${SCHEME}.app"
 INFO_PLIST="$APP_BUNDLE/Info.plist"
 if [[ ! -f "$INFO_PLIST" ]]; then
   echo "drydock: built app bundle missing Info.plist: $INFO_PLIST" >&2

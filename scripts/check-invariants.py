@@ -137,6 +137,39 @@ def check_xcconfig_override_order(root: Path) -> tuple[str, str]:
     return "pass", f"xcconfig override order ok ({checked} .xcconfig files)"
 
 
+def check_offline_vessels_zero_network(root: Path) -> tuple[str, str]:
+    offline_apps = ("tare", "gram")
+    forbidden = re.compile(r"\b(URLSession|AuthenticationServices|import\s+Network)\b")
+    hits: list[str] = []
+    swift_count = 0
+    for app in offline_apps:
+        app_dir = root / "apps" / app
+        if not app_dir.is_dir():
+            continue
+        prefix = f"apps/{app}/"
+        for rel in git_tracked_files(root):
+            if not rel.startswith(prefix) or not rel.endswith(".swift"):
+                continue
+            p = root / rel
+            if not p.is_file() or p.is_symlink():
+                continue
+            swift_count += 1
+            for idx, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                stripped = line.lstrip()
+                if stripped.startswith("//") or stripped.startswith("*"):
+                    continue
+                m = forbidden.search(line)
+                if m:
+                    hits.append(f"{rel}:{idx} ({m.group(1)})")
+    if hits:
+        return (
+            "fail",
+            f"Offline Bulkhead vessels (Tare, Gram) must stay 100% zero-network; found {', '.join(hits[:5])} -> "
+            "remove network/OAuth calls and keep reads/writes local to Apple Health / iCloud container",
+        )
+    return "pass", f"apps/tare & apps/gram zero-network ok ({swift_count} .swift files)"
+
+
 def check_messanen_zero_network(root: Path) -> tuple[str, str]:
     messanen_dir = root / "apps" / "messanen"
     if not messanen_dir.is_dir():
@@ -214,6 +247,12 @@ def selftest_controls(root: Path) -> tuple[str, str]:
         st_mk, _ = check_makefile_fail_closed(p)
         if st_mk != "fail":
             errors.append("check_makefile_fail_closed missed silent Skipping")
+        bad_tare_swift = p / "apps" / "tare" / "Sources" / "BadNet.swift"
+        bad_tare_swift.parent.mkdir(parents=True, exist_ok=True)
+        bad_tare_swift.write_text("import Network\nlet s = URLSession.shared\n", encoding="utf-8")
+        st_tare_net, _ = check_offline_vessels_zero_network(p)
+        if st_tare_net != "fail":
+            errors.append("check_offline_vessels_zero_network missed apps/tare URLSession/Network")
         bad_swift = p / "apps" / "messanen" / "App" / "BadNet.swift"
         bad_swift.parent.mkdir(parents=True, exist_ok=True)
         bad_swift.write_text("import Foundation\nlet s = URLSession.shared\n", encoding="utf-8")
@@ -244,7 +283,7 @@ def selftest_controls(root: Path) -> tuple[str, str]:
             errors.append("check_xcconfig_override_order false-failed valid include-last xcconfig")
     if errors:
         return "fail", "; ".join(errors)
-    return "pass", "self-tests ok (docs, private, syntax, makefile, xcconfig-override-order, messanen-zero-network, messanen-no-classification-ui negative controls)"
+    return "pass", "self-tests ok (docs, private, syntax, makefile, xcconfig-override-order, offline-vessels-zero-network, messanen-zero-network, messanen-no-classification-ui negative controls)"
 
 
 def main() -> int:
@@ -262,6 +301,7 @@ def main() -> int:
         ("check-private", check_private),
         ("makefile-fail-closed", check_makefile_fail_closed),
         ("xcconfig-override-order", check_xcconfig_override_order),
+        ("offline-vessels-zero-network", check_offline_vessels_zero_network),
         ("messanen-zero-network", check_messanen_zero_network),
         ("messanen-no-classification-ui", check_messanen_no_classification_ui),
     ]
